@@ -1315,6 +1315,10 @@
                     <i class="fas fa-calendar-week"></i>
                     <span>排班管理</span>
                 </a>
+                <a href="#staff-performance" class="nav-item" data-page="staff-performance">
+                    <i class="fas fa-user-check"></i>
+                    <span>员工业绩提成</span>
+                </a>
             </nav>
 
             <nav class="nav-section">
@@ -1334,6 +1338,14 @@
                 <a href="#data-analysis" class="nav-item" data-page="data-analysis">
                     <i class="fas fa-chart-bar"></i>
                     <span>数据分析</span>
+                </a>
+            </nav>
+
+            <nav class="nav-section">
+                <div class="nav-section-title">系统 · 设置</div>
+                <a href="#data-manager" class="nav-item" data-page="data-manager">
+                    <i class="fas fa-database"></i>
+                    <span>数据管理（备份/恢复）</span>
                 </a>
             </nav>
 
@@ -1457,15 +1469,6 @@ function initDefaultData() {
             todayArrived: 0, completionRate: 0, avgPrice: 0, hotTime: '-', hotProject: '-', pending: 0
         });
     }
-    if (!Store.get('summaryData')) {
-        Store.set('summaryData', [
-            { id: 1, name: '预约数', today: '0', month: '7', year: '7' },
-            { id: 2, name: '已完成', today: '0', month: '0', year: '0' },
-            { id: 3, name: '营收', today: '¥0', month: '¥0', year: '¥0' },
-            { id: 4, name: '新客', today: '0', month: '2', year: '2' },
-            { id: 5, name: '客单价', today: '¥0', month: '¥0', year: '¥0' }
-        ]);
-    }
 }
 
 function showToast(message) {
@@ -1549,6 +1552,8 @@ function renderPage(page) {
         case 'product-stats': renderProductStats(content); break;
         case 'lottery-checkin': renderLotteryCheckin(content); break;
         case 'data-analysis': renderDataAnalysis(content); break;
+        case 'staff-performance': renderStaffPerformance(content); break;
+        case 'data-manager': renderDataManager(content); break;
         default: renderDashboard(content);
     }
 }
@@ -1929,20 +1934,38 @@ function renderMemberProfile(container) {
         </div>`;
 }
 
+function getBirthdayInfo(birthday) {
+    if (!birthday) return null;
+    const today = new Date();
+    const b = new Date(birthday + 'T00:00:00');
+    if (isNaN(b.getTime())) return null;
+    // 今年的生日
+    let next = new Date(today.getFullYear(), b.getMonth(), b.getDate());
+    if (next < new Date(today.getFullYear(), today.getMonth(), today.getDate())) {
+        next = new Date(today.getFullYear() + 1, b.getMonth(), b.getDate());
+    }
+    const days = Math.round((next - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+    const age = today.getFullYear() - b.getFullYear();
+    return { days, age, monthDay: `${b.getMonth() + 1}月${b.getDate()}日` };
+}
+
 function renderMemberList(members) {
     if (members.length === 0) return `<div class="empty-state"><i class="fas fa-users"></i><p>暂无会员，点击右上角「新增会员」</p></div>`;
-    return members.map(m => `
+    return members.map(m => {
+        const bi = m.birthday ? getBirthdayInfo(m.birthday) : null;
+        const birthdayHtml = bi ? `<span style="font-size:11px;color:${bi.days <= 7 ? 'var(--danger)' : 'var(--text-light)'};background:${bi.days <= 7 ? 'rgba(201,139,139,0.12)' : 'transparent'};padding:1px 6px;border-radius:8px;margin-left:4px">🎂 ${bi.monthDay}${bi.days === 0 ? ' 今天生日！' : bi.days <= 7 ? ` ${bi.days}天后` : ''}</span>` : '';
+        return `
         <div class="member-item" onclick="showMemberDetail(${m.id})">
             <div class="member-avatar">${m.name.charAt(0)}</div>
             <div class="member-info">
-                <div class="name">${m.name} <span style="font-size:12px;color:var(--text-light);font-weight:400">${m.role || '会员'}</span></div>
+                <div class="name">${m.name} <span style="font-size:12px;color:var(--text-light);font-weight:400">${m.role || '会员'}</span>${birthdayHtml}</div>
                 <div class="detail">余额 ¥${m.balance} · 消费 ${m.consumptionCount || m.records?.length || 0} 次</div>
             </div>
             <div class="member-actions" onclick="event.stopPropagation()">
                 <button class="btn btn-sm btn-secondary" onclick="openMemberModal(${m.id})">编辑</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteMember(${m.id})">删除</button>
             </div>
-        </div>`).join('');
+        </div>`;}).join('');
 }
 
 window.filterMembers = function() {
@@ -1968,10 +1991,13 @@ window.openMemberModal = function(editId = null) {
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>微信</label><input type="text" id="memberWechat" value="${member ? member.wechat || '' : ''}" placeholder="输入微信号"></div>
-                    <div class="form-group"><label>所享折扣</label><select id="memberDiscount"><option value="1" ${member && member.discount === 1 ? 'selected' : ''}>无折扣</option><option value="0.95" ${member && member.discount === 0.95 ? 'selected' : ''}>95折</option><option value="0.9" ${member && member.discount === 0.9 ? 'selected' : ''}>9折</option><option value="0.85" ${member && member.discount === 0.85 ? 'selected' : ''}>85折</option><option value="0.8" ${member && member.discount === 0.8 ? 'selected' : ''}>8折</option></select></div>
+                    <div class="form-group"><label>生日</label><input type="date" id="memberBirthday" value="${member ? member.birthday || '' : ''}"></div>
                 </div>
                 <div class="form-row">
+                    <div class="form-group"><label>所享折扣</label><select id="memberDiscount"><option value="1" ${member && member.discount === 1 ? 'selected' : ''}>无折扣</option><option value="0.95" ${member && member.discount === 0.95 ? 'selected' : ''}>95折</option><option value="0.9" ${member && member.discount === 0.9 ? 'selected' : ''}>9折</option><option value="0.85" ${member && member.discount === 0.85 ? 'selected' : ''}>85折</option><option value="0.8" ${member && member.discount === 0.8 ? 'selected' : ''}>8折</option></select></div>
                     <div class="form-group"><label>充值金额 (¥)</label><input type="number" id="memberRecharge" value="${member ? member.recharge || 0 : 0}" placeholder="输入充值金额"></div>
+                </div>
+                <div class="form-row">
                     <div class="form-group"><label>赠送金额 (¥)</label><input type="number" id="memberGift" value="${member ? member.gift || 0 : 0}" placeholder="输入赠送金额"></div>
                 </div>
             </div>
@@ -1984,6 +2010,7 @@ window.saveMember = function(editId) {
     const name = document.getElementById('memberName').value.trim();
     const phone = document.getElementById('memberPhone').value.trim();
     const wechat = document.getElementById('memberWechat').value.trim();
+    const birthday = document.getElementById('memberBirthday').value;
     const discount = parseFloat(document.getElementById('memberDiscount').value);
     const recharge = parseFloat(document.getElementById('memberRecharge').value) || 0;
     const gift = parseFloat(document.getElementById('memberGift').value) || 0;
@@ -1993,10 +2020,10 @@ window.saveMember = function(editId) {
         const idx = members.findIndex(m => m.id === editId);
         if (idx >= 0) {
             const old = members[idx];
-            members[idx] = { ...old, name, phone, wechat, discount, recharge, gift, balance: recharge + gift - (old.recharge + (old.gift || 0) - old.balance) };
+            members[idx] = { ...old, name, phone, wechat, birthday, discount, recharge, gift, balance: recharge + gift - (old.recharge + (old.gift || 0) - old.balance) };
         }
     } else {
-        members.push({ id: Date.now(), name, phone, wechat, discount, recharge, gift, balance: recharge + gift, consumptionCount: 0, records: [] });
+        members.push({ id: Date.now(), name, phone, wechat, birthday, discount, recharge, gift, balance: recharge + gift, consumptionCount: 0, records: [] });
     }
     Store.set('members', members); closeModal('memberModal'); showToast('保存成功'); renderMemberProfile(document.getElementById('contentArea'));
 };
@@ -2409,16 +2436,110 @@ window.deleteTopic = function(id) {
 
 // ==================== 产品统计 ====================
 function renderProductStats(container) {
-    updateHeader('产品统计', `<div class="header-actions"><button class="primary" onclick="openProductModal()">+ 添加产品</button></div>`);
+    updateHeader('产品统计 · 库存管理', `<div class="header-actions"><button class="primary" onclick="openProductModal()">+ 添加产品</button></div>`);
     const products = Store.get('products', []);
+    const lowStock = products.filter(p => p.stock <= (p.minStock || 5));
     container.innerHTML = `
         <div class="fade-in">
+            ${lowStock.length > 0 ? `
+            <div class="card" style="margin-bottom:20px;border-color:var(--danger)">
+                <div class="card-header" style="background:rgba(201,139,139,0.08)"><h3 style="color:var(--danger)"><i class="fas fa-exclamation-triangle"></i> 库存预警（${lowStock.length} 件产品需要补货）</h3></div>
+                <div class="card-body">
+                    ${lowStock.map(p => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+                        <span style="font-size:13px">${p.name} <span style="color:var(--text-light)">(${p.category || '未分类'})</span></span>
+                        <span style="font-size:13px;color:var(--danger)">剩余 ${p.stock} · 预警线 ${p.minStock || 5}</span>
+                    </div>`).join('')}
+                </div>
+            </div>` : ''}
             <div class="card">
                 <div class="card-header"><h3>产品库存</h3></div>
-                <div class="card-body">${products.length === 0 ? '<div class="empty-state"><i class="fas fa-box-open"></i><p>暂无产品，点击右上角添加</p></div>' : `<table class="data-table"><thead><tr><th>产品名称</th><th>分类</th><th>库存</th><th>已使用</th><th>单价</th><th>操作</th></tr></thead><tbody>${products.map(p => `<tr><td>${p.name}</td><td>${p.category}</td><td>${p.stock}</td><td>${p.used}</td><td>¥${p.price}</td><td><button class="btn btn-sm btn-secondary" onclick="editProduct(${p.id})">编辑</button><button class="btn btn-sm btn-danger" onclick="deleteProduct(${p.id})">删除</button></td></tr>`).join('')}</tbody></table>`}</div>
+                <div class="card-body">${products.length === 0 ? '<div class="empty-state"><i class="fas fa-box-open"></i><p>暂无产品，点击右上角添加</p></div>' : `<div class="table-wrapper"><table class="data-table" style="min-width:680px"><thead><tr><th>产品名称</th><th>分类</th><th>库存</th><th>已使用</th><th>单价</th><th>预警线</th><th>操作</th></tr></thead><tbody>${products.map(p => {
+                    const min = p.minStock || 5;
+                    const low = p.stock <= min;
+                    return `<tr>
+                        <td>${p.name}</td>
+                        <td>${p.category || '-'}</td>
+                        <td style="color:${low ? 'var(--danger)' : 'inherit'};font-weight:${low ? '600' : '400'}">${low ? '⚠ ' : ''}${p.stock}</td>
+                        <td>${p.used || 0}</td>
+                        <td>¥${p.price}</td>
+                        <td>${min}</td>
+                        <td style="white-space:nowrap">
+                            <button class="btn btn-sm btn-primary" onclick="window.stockIn(${p.id})">入库</button>
+                            <button class="btn btn-sm btn-secondary" style="margin-left:4px" onclick="window.stockOut(${p.id})">消耗</button>
+                            <button class="btn btn-sm btn-secondary" style="margin-left:4px" onclick="editProduct(${p.id})">编辑</button>
+                            <button class="btn btn-sm btn-danger" style="margin-left:4px" onclick="deleteProduct(${p.id})">删除</button>
+                        </td>
+                    </tr>`;
+                }).join('')}</tbody></table></div>`}</div>
             </div>
         </div>`;
 }
+
+window.stockIn = function(id) {
+    const products = Store.get('products', []);
+    const p = products.find(x => x.id === id);
+    if (!p) return;
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'stockInModal';
+    modal.innerHTML = `
+        <div class="modal-content">
+            <div class="modal-header"><h3>入库 · ${p.name}</h3><button class="close-btn" onclick="closeModal('stockInModal')">&times;</button></div>
+            <div class="modal-body">
+                <div class="form-group"><label>当前库存：${p.stock}，入库数量</label><input type="number" id="stockInQty" value="1" min="1" placeholder="输入入库数量"></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('stockInModal')">取消</button><button class="btn btn-primary" onclick="window.saveStockIn(${id})">确认入库</button></div>
+        </div>`;
+    document.body.appendChild(modal);
+};
+
+window.saveStockIn = function(id) {
+    const qty = parseInt(document.getElementById('stockInQty').value) || 0;
+    if (qty <= 0) { showToast('请输入正确的入库数量'); return; }
+    let products = Store.get('products', []);
+    const idx = products.findIndex(p => p.id === id);
+    if (idx >= 0) {
+        products[idx].stock += qty;
+        Store.set('products', products);
+        showToast(`已入库 ${qty} 件，当前库存 ${products[idx].stock}`);
+        closeModal('stockInModal');
+        renderProductStats(document.getElementById('contentArea'));
+    }
+};
+
+window.stockOut = function(id) {
+    const products = Store.get('products', []);
+    const p = products.find(x => x.id === id);
+    if (!p) return;
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'stockOutModal';
+    modal.innerHTML = `
+        <div class="modal-content">
+            <div class="modal-header"><h3>消耗 · ${p.name}</h3><button class="close-btn" onclick="closeModal('stockOutModal')">&times;</button></div>
+            <div class="modal-body">
+                <div class="form-group"><label>当前库存：${p.stock}，消耗数量</label><input type="number" id="stockOutQty" value="1" min="1" placeholder="输入消耗数量"></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('stockOutModal')">取消</button><button class="btn btn-primary" onclick="window.saveStockOut(${id})">确认消耗</button></div>
+        </div>`;
+    document.body.appendChild(modal);
+};
+
+window.saveStockOut = function(id) {
+    const qty = parseInt(document.getElementById('stockOutQty').value) || 0;
+    if (qty <= 0) { showToast('请输入正确的消耗数量'); return; }
+    let products = Store.get('products', []);
+    const idx = products.findIndex(p => p.id === id);
+    if (idx >= 0) {
+        if (qty > products[idx].stock) { showToast(`库存不足！当前仅剩 ${products[idx].stock} 件`); return; }
+        products[idx].stock -= qty;
+        products[idx].used = (products[idx].used || 0) + qty;
+        Store.set('products', products);
+        showToast(`已消耗 ${qty} 件，剩余库存 ${products[idx].stock}`);
+        closeModal('stockOutModal');
+        renderProductStats(document.getElementById('contentArea'));
+    }
+};
 
 window.openProductModal = function(editId = null) {
     const products = Store.get('products', []);
@@ -2439,6 +2560,9 @@ window.openProductModal = function(editId = null) {
                     <div class="form-group"><label>库存</label><input type="number" id="productStock" value="${p ? p.stock : ''}" placeholder="输入库存数量"></div>
                     <div class="form-group"><label>已使用</label><input type="number" id="productUsed" value="${p ? p.used : 0}" placeholder="输入已使用数量"></div>
                 </div>
+                <div class="form-row">
+                    <div class="form-group"><label>库存预警线</label><input type="number" id="productMinStock" value="${p ? p.minStock || 5 : 5}" placeholder="低于此数量提醒补货"></div>
+                </div>
             </div>
             <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('productModal')">取消</button><button class="btn btn-primary" onclick="saveProduct(${editId || 'null'})">保存</button></div>
         </div>`;
@@ -2451,10 +2575,11 @@ window.saveProduct = function(editId) {
     const price = parseFloat(document.getElementById('productPrice').value) || 0;
     const stock = parseInt(document.getElementById('productStock').value) || 0;
     const used = parseInt(document.getElementById('productUsed').value) || 0;
+    const minStock = parseInt(document.getElementById('productMinStock').value) || 5;
     if (!name) { showToast('请输入产品名称'); return; }
     let products = Store.get('products', []);
-    if (editId) { const idx = products.findIndex(p => p.id === editId); if (idx >= 0) products[idx] = { ...products[idx], name, category, price, stock, used }; }
-    else { products.push({ id: Date.now(), name, category, price, stock, used }); }
+    if (editId) { const idx = products.findIndex(p => p.id === editId); if (idx >= 0) products[idx] = { ...products[idx], name, category, price, stock, used, minStock }; }
+    else { products.push({ id: Date.now(), name, category, price, stock, used, minStock }); }
     Store.set('products', products); closeModal('productModal'); showToast('保存成功'); renderProductStats(document.getElementById('contentArea'));
 };
 
@@ -2555,6 +2680,15 @@ function renderDataAnalysis(container) {
                         <button class="tab-btn active" onclick="switchAnalysisTab(this, 'today')">今日</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'month')">本月</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'year')">本年</button>
+                        <button class="tab-btn" onclick="switchAnalysisTab(this, 'custom')">自定义</button>
+                    </div>
+                    <div id="customDateRange" style="display:none;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:12px;background:var(--bg-light);border-radius:10px">
+                        <label style="font-size:13px;color:var(--text-secondary)">开始日期</label>
+                        <input type="date" id="analysisStartDate" onchange="window._customStart=this.value" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+                        <label style="font-size:13px;color:var(--text-secondary)">结束日期</label>
+                        <input type="date" id="analysisEndDate" onchange="window._customEnd=this.value" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+                        <button class="btn btn-sm btn-primary" onclick="window.applyCustomRange()">查询</button>
+                        <button class="btn btn-sm btn-primary" style="margin-left:auto" onclick="window.exportAnalysisCSV()"><i class="fas fa-download"></i> 导出报表</button>
                     </div>
                     <div id="analysisTable">
                         ${renderAnalysisTable(todayApps)}
@@ -2578,6 +2712,28 @@ function renderDataAnalysis(container) {
                 </div>
             </div>
         </div>`;
+    // 恢复之前的 tab 选择状态（编辑数据后不跳回"今日"）
+    const prevTab = window._analysisTab;
+    if (prevTab && prevTab !== 'today') {
+        const idxMap = { month: 1, year: 2, custom: 3 };
+        const btns = container.querySelectorAll('.tab-btn');
+        const btn = btns[idxMap[prevTab]];
+        if (btn) {
+            btns.forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const rangeDiv = document.getElementById('customDateRange');
+            if (rangeDiv) {
+                rangeDiv.style.display = prevTab === 'custom' ? 'flex' : 'none';
+                if (prevTab === 'custom') {
+                    const sInput = document.getElementById('analysisStartDate');
+                    const eInput = document.getElementById('analysisEndDate');
+                    if (sInput) sInput.value = window._customStart || '';
+                    if (eInput) eInput.value = window._customEnd || '';
+                }
+            }
+            document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, prevTab));
+        }
+    }
 }
 
 function renderAnalysisTable(apps) {
@@ -2598,19 +2754,46 @@ function renderAnalysisTable(apps) {
 </tr>`).join('')}</tbody></table></div>`;
 }
 
+function filterAppsByType(appointments, type) {
+    const today = getTodayStr();
+    const monthStr = getMonthStr();
+    const yearStr = getYearStr();
+    if (type === 'today') return appointments.filter(a => a.date === today);
+    if (type === 'month') return appointments.filter(a => a.date.startsWith(monthStr));
+    if (type === 'year') return appointments.filter(a => a.date.startsWith(yearStr));
+    if (type === 'custom') {
+        const s = window._customStart, e = window._customEnd;
+        if (!s || !e) return [];
+        return appointments.filter(a => a.date >= s && a.date <= e).sort((x, y) => x.date.localeCompare(y.date));
+    }
+    return [];
+}
+
 window.switchAnalysisTab = function(btn, type) {
     document.querySelectorAll('.tab-group .tab-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     window._analysisTab = type;
+    const rangeDiv = document.getElementById('customDateRange');
+    if (rangeDiv) rangeDiv.style.display = type === 'custom' ? 'flex' : 'none';
+    if (type === 'custom') {
+        const sInput = document.getElementById('analysisStartDate');
+        const eInput = document.getElementById('analysisEndDate');
+        if (sInput && !sInput.value) { sInput.value = getMonthStr() + '-01'; window._customStart = sInput.value; }
+        if (eInput && !eInput.value) { eInput.value = getTodayStr(); window._customEnd = eInput.value; }
+    }
     const appointments = Store.get('appointments', []);
-    const today = getTodayStr();
-    const monthStr = getMonthStr();
-    const yearStr = getYearStr();
-    let apps = [];
-    if (type === 'today') apps = appointments.filter(a => a.date === today);
-    else if (type === 'month') apps = appointments.filter(a => a.date.startsWith(monthStr));
-    else apps = appointments.filter(a => a.date.startsWith(yearStr));
-    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(apps);
+    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, type));
+};
+
+window.applyCustomRange = function() {
+    const sInput = document.getElementById('analysisStartDate');
+    const eInput = document.getElementById('analysisEndDate');
+    if (!sInput.value || !eInput.value) { showToast('请选择起止日期'); return; }
+    if (sInput.value > eInput.value) { showToast('开始日期不能晚于结束日期'); return; }
+    window._customStart = sInput.value;
+    window._customEnd = eInput.value;
+    const appointments = Store.get('appointments', []);
+    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, 'custom'));
 };
 
 window.toggleAnalysisStatus = function(id) {
@@ -2622,14 +2805,7 @@ window.toggleAnalysisStatus = function(id) {
         showToast(appointments[idx].status === 'done' ? '已标为完成' : '已标为待处理');
         // 刷新当前tab
         const type = window._analysisTab || 'today';
-        const today = getTodayStr();
-        const monthStr = getMonthStr();
-        const yearStr = getYearStr();
-        let apps = [];
-        if (type === 'today') apps = appointments.filter(a => a.date === today);
-        else if (type === 'month') apps = appointments.filter(a => a.date.startsWith(monthStr));
-        else apps = appointments.filter(a => a.date.startsWith(yearStr));
-        document.getElementById('analysisTable').innerHTML = renderAnalysisTable(apps);
+        document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, type));
         // 刷新营收卡片
         renderDataAnalysis(document.getElementById('contentArea'));
     }
@@ -2765,99 +2941,256 @@ window.inlineEdit = function(id, field, value) {
     }
 };
 
-// ==================== 业绩汇总（可编辑） ====================
-function renderSummaryTable() {
-    const summary = Store.get('summaryData', []);
-    if (summary.length === 0) return '<div class="empty-state"><p>暂无数据，点击右上角添加</p></div>';
-    return `<div class="table-wrapper"><table class="data-table"><thead><tr><th>统计项</th><th>今日</th><th>本月</th><th>本年</th><th>操作</th></tr></thead><tbody>${summary.map(s => `<tr><td>${s.name}</td><td>${s.today}</td><td>${s.month}</td><td>${s.year}</td><td style="white-space:nowrap"><button class="btn btn-sm btn-secondary" onclick="window.openSummaryEditModal(${s.id})">编辑</button><button class="btn btn-sm btn-danger" onclick="window.deleteSummaryItem(${s.id})" style="margin-left:4px">删除</button></td></tr>`).join('')}</tbody></table></div>`;
+// ==================== 通用 CSV 导出 ====================
+window.exportCSV = function(filename, headers, rows) {
+    const esc = v => {
+        const s = String(v == null ? '' : v);
+        return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const csv = [headers.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 200);
+    showToast('报表已导出到下载文件夹');
+};
+
+window.exportAnalysisCSV = function() {
+    const appointments = Store.get('appointments', []);
+    const type = window._analysisTab || 'today';
+    const apps = filterAppsByType(appointments, type);
+    if (apps.length === 0) { showToast('当前没有可导出的数据'); return; }
+    const revenue = apps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
+    window.exportCSV(`营收明细_${type}_${getTodayStr()}.csv`,
+        ['日期', '时间', '顾客', '项目', '人员', '平台', '金额', '状态'],
+        [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, a.status === 'done' ? '已完成' : '待处理']),
+         ['', '', '', '', '', '总营收', revenue, '']]);
+};
+
+// ==================== 员工业绩提成 ====================
+window._perfTab = 'month';
+window._perfCustomStart = '';
+window._perfCustomEnd = '';
+
+function filterAppsForPerf(appointments) {
+    const type = window._perfTab;
+    const monthStr = getMonthStr();
+    const yearStr = getYearStr();
+    if (type === 'month') return appointments.filter(a => a.date.startsWith(monthStr));
+    if (type === 'year') return appointments.filter(a => a.date.startsWith(yearStr));
+    if (type === 'custom') {
+        const s = window._perfCustomStart, e = window._perfCustomEnd;
+        if (!s || !e) return [];
+        return appointments.filter(a => a.date >= s && a.date <= e);
+    }
+    return [];
 }
 
-window.openSummaryAddModal = function() {
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay active';
-    modal.id = 'summaryAddModal';
-    modal.innerHTML = `
-        <div class="modal-content">
-            <div class="modal-header"><h3>添加统计项</h3><button class="close-btn" onclick="closeModal('summaryAddModal')">&times;</button></div>
-            <div class="modal-body">
-                <div class="form-group" style="margin-bottom:12px"><label>统计项名称</label><input type="text" id="saName" value="" placeholder="如：预约数、营收等"></div>
-                <div class="form-row">
-                    <div class="form-group"><label>今日</label><input type="text" id="saToday" value="" placeholder="如：5 或 ¥500"></div>
-                    <div class="form-group"><label>本月</label><input type="text" id="saMonth" value="" placeholder="如：120 或 ¥12000"></div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group"><label>本年</label><input type="text" id="saYear" value="" placeholder="如：800 或 ¥80000"></div>
+function renderStaffPerformance(container) {
+    updateHeader('员工业绩提成');
+    const staff = Store.get('staff', []);
+    const appointments = Store.get('appointments', []);
+    const apps = filterAppsForPerf(appointments);
+    const doneApps = apps.filter(a => a.status === 'done');
+    const totalRevenue = doneApps.reduce((s, a) => s + a.amount, 0);
+    let totalCommission = 0;
+    const perfData = staff.map(s => {
+        const myApps = doneApps.filter(a => a.staff === s.name);
+        const revenue = myApps.reduce((sum, a) => sum + a.amount, 0);
+        const rate = s.commissionRate != null ? s.commissionRate : 0.3;
+        const commission = Math.round(revenue * rate);
+        totalCommission += commission;
+        return { ...s, count: myApps.length, revenue, rate, commission };
+    });
+
+    container.innerHTML = `
+        <div class="fade-in">
+            <div class="stats-grid">
+                <div class="stat-card"><div class="stat-label">范围内总营收</div><div class="stat-value">¥${totalRevenue}</div><div class="stat-sub">${doneApps.length} 个已完成订单</div></div>
+                <div class="stat-card"><div class="stat-label">总提成</div><div class="stat-value">¥${totalCommission}</div><div class="stat-sub">${staff.length} 位员工</div></div>
+            </div>
+            <div class="card" style="margin-bottom:20px">
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center"><h3>业绩统计</h3><button class="btn btn-sm btn-primary" onclick="window.exportPerfCSV()"><i class="fas fa-download"></i> 导出报表</button></div>
+                <div class="card-body">
+                    <div class="tab-group">
+                        <button class="tab-btn ${window._perfTab === 'month' ? 'active' : ''}" onclick="window.switchPerfTab('month')">本月</button>
+                        <button class="tab-btn ${window._perfTab === 'year' ? 'active' : ''}" onclick="window.switchPerfTab('year')">本年</button>
+                        <button class="tab-btn ${window._perfTab === 'custom' ? 'active' : ''}" onclick="window.switchPerfTab('custom')">自定义</button>
+                    </div>
+                    <div id="perfDateRange" style="display:${window._perfTab === 'custom' ? 'flex' : 'none'};flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:12px;background:var(--bg-light);border-radius:10px">
+                        <label style="font-size:13px;color:var(--text-secondary)">开始</label>
+                        <input type="date" id="perfStartDate" value="${window._perfCustomStart}" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+                        <label style="font-size:13px;color:var(--text-secondary)">结束</label>
+                        <input type="date" id="perfEndDate" value="${window._perfCustomEnd}" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+                        <button class="btn btn-sm btn-primary" onclick="window.applyPerfRange()">查询</button>
+                    </div>
+                    <div id="perfTable">${renderPerfTable(perfData)}</div>
                 </div>
             </div>
-            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('summaryAddModal')">取消</button><button class="btn btn-primary" onclick="window.saveSummaryAdd()">保存</button></div>
-        </div>`;
-    document.body.appendChild(modal);
-};
-
-window.saveSummaryAdd = function() {
-    const name = document.getElementById('saName').value.trim();
-    const today = document.getElementById('saToday').value.trim();
-    const month = document.getElementById('saMonth').value.trim();
-    const year = document.getElementById('saYear').value.trim();
-    if (!name) { showToast('请输入统计项名称'); return; }
-    let summary = Store.get('summaryData', []);
-    const newId = summary.length > 0 ? Math.max(...summary.map(s => s.id)) + 1 : 1;
-    summary.push({ id: newId, name, today, month, year });
-    Store.set('summaryData', summary);
-    showToast('已添加');
-    closeModal('summaryAddModal');
-    document.getElementById('summaryTable').innerHTML = renderSummaryTable();
-};
-
-window.openSummaryEditModal = function(id) {
-    const summary = Store.get('summaryData', []);
-    const item = summary.find(s => s.id === id);
-    if (!item) return;
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay active';
-    modal.id = 'summaryEditModal';
-    modal.innerHTML = `
-        <div class="modal-content">
-            <div class="modal-header"><h3>编辑统计项</h3><button class="close-btn" onclick="closeModal('summaryEditModal')">&times;</button></div>
-            <div class="modal-body">
-                <div class="form-group" style="margin-bottom:12px"><label>统计项名称</label><input type="text" id="seName" value="${item.name}"></div>
-                <div class="form-row">
-                    <div class="form-group"><label>今日</label><input type="text" id="seToday" value="${item.today}"></div>
-                    <div class="form-group"><label>本月</label><input type="text" id="seMonth" value="${item.month}"></div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group"><label>本年</label><input type="text" id="seYear" value="${item.year}"></div>
+            <div class="card">
+                <div class="card-header"><h3>提成说明</h3></div>
+                <div class="card-body" style="font-size:13px;color:var(--text-secondary);line-height:1.8">
+                    · 业绩统计来自「数据分析」中已标记为 <b>已完成</b> 的订单，按订单上的「人员」归属计算<br>
+                    · 提成比例可直接在上方表格中修改，立即生效并自动保存<br>
+                    · 提成金额 = 营收额 × 提成比例
                 </div>
             </div>
-            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('summaryEditModal')">取消</button><button class="btn btn-primary" onclick="window.saveSummaryEdit(${id})">保存</button></div>
         </div>`;
-    document.body.appendChild(modal);
+}
+
+function renderPerfTable(perfData) {
+    if (perfData.length === 0) return '<div class="empty-state"><p>暂无员工，请先在排班管理中添加</p></div>';
+    return `<div class="table-wrapper"><table class="data-table" style="min-width:640px"><thead><tr><th>员工</th><th>角色</th><th>接单数</th><th>营收额</th><th>提成比例</th><th>提成金额</th></tr></thead><tbody>${perfData.map(p => `<tr>
+        <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${p.color || 'var(--primary)'};margin-right:6px"></span>${p.name}</td>
+        <td>${p.role || '-'}</td>
+        <td>${p.count}</td>
+        <td style="font-weight:600">¥${p.revenue}</td>
+        <td><input type="number" class="inline-input" style="width:70px" value="${Math.round(p.rate * 100)}" min="0" max="100" onchange="window.setCommissionRate(${p.id}, this.value)">%</td>
+        <td style="color:var(--primary-dark);font-weight:600">¥${p.commission}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+window.switchPerfTab = function(type) {
+    if (type === 'custom') {
+        const sInput = document.getElementById('perfStartDate');
+        const eInput = document.getElementById('perfEndDate');
+        if (sInput && sInput.value) window._perfCustomStart = sInput.value;
+        if (eInput && eInput.value) window._perfCustomEnd = eInput.value;
+        if (!window._perfCustomStart) window._perfCustomStart = getMonthStr() + '-01';
+        if (!window._perfCustomEnd) window._perfCustomEnd = getTodayStr();
+    }
+    window._perfTab = type;
+    renderStaffPerformance(document.getElementById('contentArea'));
 };
 
-window.saveSummaryEdit = function(id) {
-    const name = document.getElementById('seName').value.trim();
-    const today = document.getElementById('seToday').value.trim();
-    const month = document.getElementById('seMonth').value.trim();
-    const year = document.getElementById('seYear').value.trim();
-    if (!name) { showToast('请输入统计项名称'); return; }
-    let summary = Store.get('summaryData', []);
-    const idx = summary.findIndex(s => s.id === id);
+window.applyPerfRange = function() {
+    const sInput = document.getElementById('perfStartDate');
+    const eInput = document.getElementById('perfEndDate');
+    if (!sInput.value || !eInput.value) { showToast('请选择起止日期'); return; }
+    if (sInput.value > eInput.value) { showToast('开始日期不能晚于结束日期'); return; }
+    window._perfCustomStart = sInput.value;
+    window._perfCustomEnd = eInput.value;
+    renderStaffPerformance(document.getElementById('contentArea'));
+};
+
+window.setCommissionRate = function(staffId, percentVal) {
+    let percent = parseFloat(percentVal);
+    if (isNaN(percent) || percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    let staff = Store.get('staff', []);
+    const idx = staff.findIndex(s => s.id === staffId);
     if (idx >= 0) {
-        summary[idx] = { ...summary[idx], name, today, month, year };
-        Store.set('summaryData', summary);
-        showToast('已保存');
-        closeModal('summaryEditModal');
-        document.getElementById('summaryTable').innerHTML = renderSummaryTable();
+        staff[idx].commissionRate = percent / 100;
+        Store.set('staff', staff);
+        showToast(`提成比例已设为 ${percent}%`);
+        renderStaffPerformance(document.getElementById('contentArea'));
     }
 };
 
-window.deleteSummaryItem = function(id) {
-    if (!confirm('确定要删除这条统计项吗？')) return;
-    let summary = Store.get('summaryData', []);
-    summary = summary.filter(s => s.id !== id);
-    Store.set('summaryData', summary);
-    showToast('已删除');
-    document.getElementById('summaryTable').innerHTML = renderSummaryTable();
+window.exportPerfCSV = function() {
+    const staff = Store.get('staff', []);
+    const appointments = Store.get('appointments', []);
+    const apps = filterAppsForPerf(appointments).filter(a => a.status === 'done');
+    if (staff.length === 0) { showToast('暂无员工数据'); return; }
+    const type = window._perfTab === 'month' ? '本月' : window._perfTab === 'year' ? '本年' : `${window._perfCustomStart}至${window._perfCustomEnd}`;
+    const rows = staff.map(s => {
+        const myApps = apps.filter(a => a.staff === s.name);
+        const revenue = myApps.reduce((sum, a) => sum + a.amount, 0);
+        const rate = s.commissionRate != null ? s.commissionRate : 0.3;
+        return [s.name, s.role || '-', myApps.length, revenue, Math.round(rate * 100) + '%', Math.round(revenue * rate)];
+    });
+    const totalRev = rows.reduce((s, r) => s + r[3], 0);
+    const totalCom = rows.reduce((s, r) => s + r[5], 0);
+    rows.push(['合计', '', rows.reduce((s, r) => s + r[2], 0), totalRev, '', totalCom]);
+    window.exportCSV(`员工业绩提成_${type}.csv`, ['员工', '角色', '接单数', '营收额(¥)', '提成比例', '提成金额(¥)'], rows);
+};
+
+// ==================== 数据备份与恢复 ====================
+function renderDataManager(container) {
+    updateHeader('数据管理');
+    const keys = ['members', 'appointments', 'staff', 'schedule', 'styles', 'products', 'liveTopics', 'checkins'];
+    const counts = {};
+    keys.forEach(k => { const v = Store.get(k, []); counts[k] = Array.isArray(v) ? v.length : Object.keys(v).length; });
+    container.innerHTML = `
+        <div class="fade-in">
+            <div class="card" style="margin-bottom:20px">
+                <div class="card-header"><h3><i class="fas fa-download"></i> 备份数据</h3></div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;line-height:1.7">将工作台全部数据（会员、预约、库存、员工等）导出为一个备份文件，请妥善保存。<br>建议每周备份一次，清除浏览器数据或换手机前务必先备份。</p>
+                    <button class="btn btn-primary" onclick="window.backupData()"><i class="fas fa-download"></i> 导出备份文件</button>
+                </div>
+            </div>
+            <div class="card" style="margin-bottom:20px">
+                <div class="card-header"><h3><i class="fas fa-upload"></i> 恢复数据</h3></div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;line-height:1.7">从之前导出的备份文件恢复全部数据。<b style="color:var(--danger)">注意：恢复会覆盖当前所有数据</b>，请谨慎操作。</p>
+                    <input type="file" id="restoreFileInput" accept=".json" style="display:none" onchange="window.restoreData(event)">
+                    <button class="btn btn-primary" onclick="document.getElementById('restoreFileInput').click()"><i class="fas fa-upload"></i> 选择备份文件恢复</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header"><h3><i class="fas fa-database"></i> 当前数据概览</h3></div>
+                <div class="card-body">
+                    <div class="table-wrapper"><table class="data-table"><thead><tr><th>数据类型</th><th>说明</th><th>条数</th></tr></thead><tbody>
+                        <tr><td>会员档案</td><td>会员信息、余额、消费记录</td><td>${counts.members}</td></tr>
+                        <tr><td>预约/营收明细</td><td>预约与营收记录</td><td>${counts.appointments}</td></tr>
+                        <tr><td>员工</td><td>美甲师信息与提成比例</td><td>${counts.staff}</td></tr>
+                        <tr><td>排班</td><td>排班安排</td><td>${counts.schedule} 天</td></tr>
+                        <tr><td>款式推荐</td><td>款式图片库</td><td>${counts.styles}</td></tr>
+                        <tr><td>产品库存</td><td>产品与库存</td><td>${counts.products}</td></tr>
+                        <tr><td>直播选题</td><td>选题记录</td><td>${counts.liveTopics}</td></tr>
+                        <tr><td>抽奖打卡</td><td>活动记录</td><td>${counts.checkins}</td></tr>
+                    </tbody></table></div>
+                </div>
+            </div>
+        </div>`;
+}
+
+window.backupData = function() {
+    const backup = { _backupTime: new Date().toISOString(), _app: 'jinli-nail-workbench' };
+    Object.keys(localStorage).forEach(key => {
+        if (key.startsWith('jinli_')) {
+            try { backup[key] = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+        }
+    });
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `槿梨工作台备份_${getTodayStr()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 200);
+    showToast('备份文件已导出');
+};
+
+window.restoreData = function(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (!confirm('恢复备份将覆盖当前所有数据，确定继续吗？')) { event.target.value = ''; return; }
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        try {
+            const backup = JSON.parse(e.target.result);
+            if (!backup._app || backup._app !== 'jinli-nail-workbench') {
+                showToast('文件格式不正确，请选择工作台导出的备份文件');
+                return;
+            }
+            Object.keys(backup).forEach(key => {
+                if (key.startsWith('jinli_')) {
+                    localStorage.setItem(key, JSON.stringify(backup[key]));
+                }
+            });
+            showToast('数据恢复成功！');
+            setTimeout(() => { navigateTo('dashboard'); }, 800);
+        } catch (err) {
+            showToast('备份文件读取失败，请确认文件未损坏');
+        }
+    };
+    reader.readAsText(file);
+    event.target.value = '';
 };
 
 // ==================== 初始化 ====================
