@@ -952,6 +952,60 @@
             color: var(--warning);
         }
 
+        .badge-danger {
+            background: #FBE9E9;
+            color: var(--danger);
+        }
+
+        /* 自定义分类标签 */
+        .cat-tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            line-height: 1;
+            white-space: nowrap;
+        }
+        .cat-tag.builtin {
+            background: var(--primary-bg);
+            color: var(--primary-dark);
+            border: 1px solid var(--accent);
+        }
+        .cat-tag.custom {
+            background: #FFF5E8;
+            color: #A07040;
+            border: 1px solid #E8CFB5;
+        }
+        .cat-tag-del {
+            cursor: pointer;
+            font-weight: 700;
+            color: var(--danger);
+            margin-left: 2px;
+            font-size: 13px;
+            line-height: 1;
+        }
+        .cat-tag-del:hover {
+            opacity: .7;
+        }
+        .cat-manage-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--primary-dark);
+            background: var(--primary-bg);
+            border: 1px solid var(--accent);
+            border-radius: 8px;
+            padding: 5px 10px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .cat-manage-btn:hover {
+            background: var(--accent);
+        }
+
         /* Schedule Table */
         .schedule-table {
             width: 100%;
@@ -1469,6 +1523,94 @@ function initDefaultData() {
             todayArrived: 0, completionRate: 0, avgPrice: 0, hotTime: '-', hotProject: '-', pending: 0
         });
     }
+    // 自定义分类(项目/来源平台/状态)仅在已存在时保留，避免被初始化清空
+    if (!Store.get('customCategories')) {
+        Store.set('customCategories', { project: [], platform: [], status: [] });
+    }
+}
+
+// ==================== 自定义分类系统 ====================
+// 各维度的默认选项(始终显示在最前)，自定义项由用户在分类管理中追加
+const CAT_DEFAULTS = {
+    project: ['本甲', '甲片', '足部', '美睫', '卸甲卸睫', '护理', '其他'],
+    platform: ['微信', '小红书', '抖音', '大众点评', '美团', '其他'],
+    status: ['待处理', '已完成']
+};
+
+const CAT_META = {
+    project: { key: 'project', label: '项目' },
+    platform: { key: 'platform', label: '来源平台' },
+    status: { key: 'status', label: '状态' }
+};
+
+// 读取某个维度的自定义项(去重、清洗空值)
+function getCustomItems(type) {
+    const store = Store.get('customCategories', {}) || {};
+    const list = Array.isArray(store[type]) ? store[type] : [];
+    return list.filter(v => v && String(v).trim()).map(v => String(v).trim());
+}
+
+// 某维度全量值 = 默认 + 自定义(去重，保持顺序)
+function catAllValues(type) {
+    const defaults = (CAT_DEFAULTS[type] || []).slice();
+    const customs = getCustomItems(type);
+    const seen = new Set(defaults);
+    customs.forEach(c => { if (!seen.has(c)) { defaults.push(c); seen.add(c); } });
+    return defaults;
+}
+
+// 生成为 select 提供的一串 option，selectedVal 命中项标记选中
+function categoryOptionsHTML(type, selectedVal, { placeholder = '' } = {}) {
+    const all = catAllValues(type);
+    let out = '';
+    if (placeholder !== '' && type === 'project') out += `<option value="">${placeholder}</option>`;
+    all.forEach(v => out += `<option value="${v}" ${v === selectedVal ? 'selected' : ''}>${v}</option>`);
+    return out;
+}
+
+// 追加自定义项：已存在则不重复；返回是否新增
+function addCustomCategory(type, value) {
+    const v = String(value == null ? '' : value).trim();
+    if (!v || !CAT_DEFAULTS[type]) return false;
+    const store = Store.get('customCategories', {}) || {};
+    const list = getCustomItems(type);
+    if (catAllValues(type).includes(v)) { showToast('该分类已存在'); return false; }
+    list.push(v);
+    store[type] = list;
+    Store.set('customCategories', store);
+    return true;
+}
+
+// 删除自定义项(默认项不可删)；返回是否删除
+function removeCustomCategory(type, value) {
+    if (!CAT_DEFAULTS[type] || (CAT_DEFAULTS[type].indexOf(value) >= 0)) { showToast('内置选项不可删除'); return false; }
+    const store = Store.get('customCategories', {}) || {};
+    const list = getCustomItems(type).filter(v => v !== value);
+    store[type] = list;
+    Store.set('customCategories', store);
+    return true;
+}
+
+// 状态显示文案(处理"待处理/已完成"与自定义状态)
+function catStatusText(v) {
+    if (v === 'pending' || v === '待处理') return '待处理';
+    if (v === 'done' || v === '已完成') return '已完成';
+    return v || '待处理';
+}
+// 状态下拉选项值统一用文案本身；同时兼容历史 pending/done
+function statusOptionsHTML(selectedVal) {
+    const sel = selectedVal === 'pending' || selectedVal === 'done'
+        ? catStatusText(selectedVal)
+        : (selectedVal || '待处理');
+    return categoryOptionsHTML('status', sel);
+}
+function statusValueFromText(txt) {
+    if (txt === '待处理') return 'pending';
+    if (txt === '已完成') return 'done';
+    return txt; // 自定义状态原样存储
+}
+function statusTextToValue(txt) {
+    return statusValueFromText(txt);
 }
 
 function showToast(message) {
@@ -1569,101 +1711,229 @@ function closeMobileMenu() {
 }
 
 // ==================== 工作台首页 ====================
+function getTrendData(appointments) {
+    // 返回近30天每天的订单数 [{date, count, revenue}]
+    const result = [];
+    const todayD = new Date();
+    for (let i = 29; i >= 0; i--) {
+        const d = new Date(todayD.getFullYear(), todayD.getMonth(), todayD.getDate() - i);
+        const ds = formatDateKey(d);
+        const dayApps = appointments.filter(a => a.date === ds);
+        result.push({
+            label: `${d.getMonth() + 1}/${d.getDate()}`,
+            date: ds,
+            count: dayApps.length,
+            revenue: dayApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0),
+            isToday: i === 0
+        });
+    }
+    return result;
+}
+
+function renderTrendChart(trend) {
+    const w = 640, h = 200, padL = 38, padR = 12, padT = 18, padB = 26;
+    const maxCount = Math.max(1, ...trend.map(t => t.count));
+    const innerW = w - padL - padR, innerH = h - padT - padB;
+    const pts = trend.map((t, i) => {
+        const x = padL + (i / (trend.length - 1 || 1)) * innerW;
+        const y = padT + innerH - (t.count / maxCount) * innerH;
+        return [x, y];
+    });
+    const line = pts.map((p, i) => (i === 0 ? `M` : `L`) + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    const area = line + ` L${(pts[pts.length - 1][0]).toFixed(1)},${padT + innerH} L${pts[0][0].toFixed(1)},${padT + innerH} Z`;
+    // 横轴刻度：约每5天一个标签
+    const xTicks = [0, 5, 10, 15, 20, 25, 29].filter(i => i < trend.length).map(i => {
+        const x = padL + (i / (trend.length - 1 || 1)) * innerW;
+        return { x, label: trend[i].label };
+    });
+    let html = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block" xmlns="http://www.w3.org/2000/svg">`;
+    // 网格线
+    for (let g = 0; g <= 4; g++) {
+        const y = padT + (g / 4) * innerH;
+        const val = Math.round(maxCount * (1 - g / 4));
+        html += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#E8DDD6" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#A89B8E">${val}</text>`;
+    }
+    xTicks.forEach(t => { html += `<text x="${t.x}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#A89B8E">${t.label}</text>`; });
+    // 面积 + 折线 + 数据点
+    html += `<path d="${area}" fill="rgba(196,168,154,0.18)" stroke="none"/>`;
+    html += `<path d="${line}" fill="none" stroke="#C4A89A" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    pts.forEach((p, i) => {
+        if (trend[i].count > 0) {
+            html += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.5" fill="${trend[i].isToday ? '#C98B8B' : '#C4A89A'}">${trend[i].isToday ? '' : ''}</circle>`;
+        }
+    });
+    // 今天的点特殊标记
+    const todayPt = pts[pts.length - 1];
+    html += `<circle cx="${todayPt[0].toFixed(1)}" cy="${todayPt[1].toFixed(1)}" r="5" fill="none" stroke="#C98B8B" stroke-width="2"/>`;
+    html += `</svg>`;
+    return html;
+}
+
 function renderDashboard(container) {
-    updateHeader('工作台首页');
-    const data = Store.get('dailyData');
-    const members = Store.get('members', []);
+    updateHeader('工作台首页 · 今日总览');
     const appointments = Store.get('appointments', []);
+    const members = Store.get('members', []);
+    const products = Store.get('products', []);
+    const styles = Store.get('styles', []);
     const today = getTodayStr();
+    const nowTime = new Date();
+    const curTime = `${String(nowTime.getHours()).padStart(2, '0')}:${String(nowTime.getMinutes()).padStart(2, '0')}`;
+
     const todayApps = appointments.filter(a => a.date === today);
+    // 在店待做：今日且状态 pending 且时间<=当前时间 或状态pending
+    const pendingToday = todayApps.filter(a => a.status === 'pending');
+    const inStore = pendingToday.filter(a => a.time && a.time <= curTime);
+    const completedToday = todayApps.filter(a => a.status === 'done');
+    const todayRevenue = completedToday.reduce((s, a) => s + a.amount, 0);
+    // 物料汇总：库存总件数
+    const totalStock = products.reduce((s, p) => s + (p.stock || 0), 0);
+    const sampleCount = styles.length;
+    // 近30天趋势
+    const trend = getTrendData(appointments);
+    // 逾期预约：日期在过去 且 状态 pending
+    const overdueApps = appointments.filter(a => a.date < today && a.status === 'pending');
+    // 库存预警：小于2
+    const lowProducts = products.filter(p => p.stock <= 2);
+
+    // 快捷操作
+    const quickActions = `
+        <div class="quick-actions">
+            <div class="quick-action-item" onclick="openMemberModal()">
+                <div class="icon icon-pink"><i class="fas fa-user-plus"></i></div><div class="title">新增会员</div><div class="desc">建档/充值</div>
+            </div>
+            <div class="quick-action-item" onclick="navigateTo('new-appointment')">
+                <div class="icon icon-brown"><i class="fas fa-calendar-plus"></i></div><div class="title">新建预约</div><div class="desc">登记到店</div>
+            </div>
+            <div class="quick-action-item" onclick="navigateTo('member-card')">
+                <div class="icon icon-green"><i class="fas fa-credit-card"></i></div><div class="title">会员扣卡</div><div class="desc">消费扣减</div>
+            </div>
+            <div class="quick-action-item" onclick="navigateTo('product-stats')">
+                <div class="icon icon-blue"><i class="fas fa-box-open"></i></div><div class="title">库存入库</div><div class="desc">物料管理</div>
+            </div>
+        </div>`;
 
     container.innerHTML = `
         <div class="fade-in">
-            <div class="quick-actions">
-                <div class="quick-action-item" onclick="openMemberModal()">
-                    <div class="icon icon-pink"><i class="fas fa-user-plus"></i></div>
-                    <div class="title">新增会员</div>
-                    <div class="desc">建档/充值/记录偏好</div>
-                </div>
-                <div class="quick-action-item" onclick="navigateTo('new-appointment')">
-                    <div class="icon icon-brown"><i class="fas fa-calendar-plus"></i></div>
-                    <div class="title">新建预约</div>
-                    <div class="desc">登记到店时间项目</div>
-                </div>
-                <div class="quick-action-item" onclick="navigateTo('member-card')">
-                    <div class="icon icon-green"><i class="fas fa-credit-card"></i></div>
-                    <div class="title">会员扣卡</div>
-                    <div class="desc">消费扣减卡内余额</div>
-                </div>
-                <div class="quick-action-item" onclick="navigateTo('data-analysis')">
-                    <div class="icon icon-blue"><i class="fas fa-chart-line"></i></div>
-                    <div class="title">数据分析</div>
-                    <div class="desc">营收/客源/业绩</div>
+            <!-- 今日需处理：置顶 -->
+            <div class="card" style="margin-bottom:20px;border-color:var(--warning)">
+                <div class="card-header" style="background:rgba(212,165,116,0.08)"><h3><i class="fas fa-exclamation-circle"></i> 今日需处理 <span style="font-size:12px;color:var(--text-light);font-weight:400">逾期 ${overdueApps.length} · 在店待做 ${inStore.length} · 待处理 ${pendingToday.length}</span></h3></div>
+                <div class="card-body" style="padding-top:12px">
+                    ${renderTodoList(overdueApps, inStore, pendingToday)}
                 </div>
             </div>
 
-            <div class="tab-group">
-                <button class="tab-btn active" onclick="switchDataTab(this, 'today')">今日数据</button>
-                <button class="tab-btn" onclick="switchDataTab(this, 'month')">本月数据</button>
-                <button class="tab-btn" onclick="switchDataTab(this, 'year')">本年数据</button>
+            ${quickActions}
+
+            <div class="stats-grid" style="margin-bottom:20px">
+                <div class="stat-card"><div class="stat-label">今日预约</div><div class="stat-value">${todayApps.length}</div><div class="stat-sub">总预约数</div></div>
+                <div class="stat-card"><div class="stat-label">在店待做</div><div class="stat-value" style="color:var(--warning)">${inStore.length}</div><div class="stat-sub">已到店/待开始</div></div>
+                <div class="stat-card"><div class="stat-label">已完成</div><div class="stat-value" style="color:var(--success)">${completedToday.length}</div><div class="stat-sub">营收 ¥${todayRevenue}</div></div>
+                <div class="stat-card"><div class="stat-label">物料汇总</div><div class="stat-value">${totalStock}</div><div class="stat-sub">${products.length} 种物料</div></div>
+                <div class="stat-card"><div class="stat-label">样品数</div><div class="stat-value">${sampleCount}</div><div class="stat-sub">款式收藏</div></div>
             </div>
 
-            <div class="stats-grid" id="dataStats">
-                <div class="stat-card"><div class="stat-label">营业额</div><div class="stat-value">¥${data.revenue}</div><div class="stat-sub">今日累计</div></div>
-                <div class="stat-card"><div class="stat-label">预约数</div><div class="stat-value">${todayApps.length}</div><div class="stat-sub">待到店 ${todayApps.filter(a => a.status === 'pending').length}</div></div>
-                <div class="stat-card"><div class="stat-label">已完成</div><div class="stat-value">${data.completed}</div><div class="stat-sub">客单价 ¥${data.avgPrice}</div></div>
-                <div class="stat-card"><div class="stat-label">新增会员</div><div class="stat-value">${data.newCustomers}</div><div class="stat-sub">总会员 ${members.length}</div></div>
+            <!-- 库存预警 -->
+            ${lowProducts.length > 0 ? `
+            <div class="card" style="margin-bottom:20px;border-color:var(--danger)">
+                <div class="card-header" style="background:rgba(201,139,139,0.08)"><h3 style="color:var(--danger)"><i class="fas fa-exclamation-triangle"></i> 库存预警（${lowProducts.length} 项）</h3><button class="btn btn-sm btn-primary" onclick="navigateTo('product-stats')">去补货</button></div>
+                <div class="card-body" style="padding-top:8px">
+                    ${lowProducts.map(p => `
+                        <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
+                            <div>
+                                <div style="font-weight:600;font-size:14px">${p.name} <span style="font-size:11px;color:var(--danger);background:rgba(201,139,139,0.12);padding:2px 8px;border-radius:10px;margin-left:4px">低库存</span></div>
+                                <div style="font-size:12px;color:var(--text-light);margin-top:2px">${p.category || '未分类'}</div>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:12px">
+                                <span style="font-weight:700;font-size:18px;color:var(--danger)">剩 ${p.stock}</span>
+                                <button class="btn btn-sm btn-primary" onclick="window.restockQuick(${p.id})"><i class="fas fa-plus"></i> 一键补货</button>
+                            </div>
+                        </div>`).join('')}
+                </div>
+            </div>` : ''}
+
+            <!-- 近30天预约趋势 -->
+            <div class="card" style="margin-bottom:20px">
+                <div class="card-header"><h3>近30天预约趋势</h3><span style="font-size:12px;color:var(--text-light)">每日预约数</span></div>
+                <div class="card-body">
+                    ${renderTrendChart(trend)}
+                </div>
             </div>
 
             <div class="card">
-                <div class="card-header">
-                    <h3>今日工作分析</h3>
-                    <span style="font-size:13px;color:var(--text-light)">${formatDateShort(new Date())} · ${getWeekDay(new Date())}</span>
-                </div>
+                <div class="card-header"><h3>今日预约列表</h3><button class="btn btn-sm btn-primary" onclick="navigateTo('appointment')">预约日历</button></div>
                 <div class="card-body">
-                    <div class="analysis-grid">
-                        <div class="analysis-card"><div class="label">今日到店</div><div class="value">${data.todayArrived}</div><div class="sub">已完成 ${data.completed} · 待到店 ${todayApps.filter(a => a.status === 'pending').length}</div></div>
-                        <div class="analysis-card"><div class="label">完成率</div><div class="value">${todayApps.length > 0 ? Math.round((data.completed / todayApps.length) * 100) : 0}%</div><div class="sub">${data.completed} / ${todayApps.length} 单</div></div>
-                        <div class="analysis-card"><div class="label">客单价</div><div class="value">¥${data.avgPrice}</div><div class="sub">总营收 ¥${data.revenue}</div></div>
-                        <div class="analysis-card"><div class="label">最热时段</div><div class="value" style="font-size:20px">${data.hotTime || '-'}</div><div class="sub">${todayApps.length > 0 ? '今日有预约' : '今日无预约'}</div></div>
-                        <div class="analysis-card"><div class="label">热门项目</div><div class="value" style="font-size:20px">${data.hotProject || '-'}</div><div class="sub">${todayApps.length > 0 ? '有预订' : '暂无预订'}</div></div>
-                        <div class="analysis-card"><div class="label">待到店</div><div class="value">${todayApps.filter(a => a.status === 'pending').length}</div><div class="sub">全部已处理 ${data.completed}</div></div>
-                    </div>
+                    ${todayApps.length === 0 ? '<div class="empty-state"><i class="fas fa-calendar-day"></i><p>今天还没有预约</p></div>' : todayApps.map(a => `
+                        <div style="display:flex;align-items:center;gap:12px;padding:12px;border-bottom:1px solid var(--border)">
+                            <div style="width:44px;text-align:center;flex-shrink:0"><div style="font-size:15px;font-weight:700">${a.time || ''}</div></div>
+                            <div style="width:10px;height:10px;border-radius:50%;background:${a.status === 'done' ? 'var(--success)' : a.time && a.time < curTime ? 'var(--danger)' : 'var(--primary)'};flex-shrink:0"></div>
+                            <div style="flex:1">
+                                <div style="font-weight:600">${a.name}</div>
+                                <div style="font-size:12px;color:var(--text-light)">${a.project} · ${a.staff || '未分配'}</div>
+                            </div>
+                            <span style="font-size:13px;color:var(--text-secondary)">¥${a.amount}</span>
+                            ${a.status === 'done' ? '<span class="badge badge-success">已完成</span>' : `<button class="btn btn-sm btn-primary" onclick="window.completeAppointment(${a.id})">完成</button>`}
+                        </div>`).join('')}
                 </div>
             </div>
         </div>`;
 }
 
-window.switchDataTab = function(btn, type) {
-    document.querySelectorAll('.tab-group .tab-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    const members = Store.get('members', []);
-    const appointments = Store.get('appointments', []);
-    const today = getTodayStr();
-    const monthStr = getMonthStr();
-    const yearStr = getYearStr();
-    let revenue = 0, appCount = 0, completed = 0, newCustomers = 0;
-    if (type === 'today') {
-        const todayApps = appointments.filter(a => a.date === today);
-        appCount = todayApps.length; completed = todayApps.filter(a => a.status === 'done').length;
-        revenue = todayApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
-        newCustomers = todayApps.filter(a => a.isNew).length;
-    } else if (type === 'month') {
-        const monthApps = appointments.filter(a => a.date.startsWith(monthStr));
-        appCount = monthApps.length; completed = monthApps.filter(a => a.status === 'done').length;
-        revenue = monthApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
-        newCustomers = monthApps.filter(a => a.isNew).length;
+// 今日需处理列表（置顶区块内容）
+function renderTodoList(overdue, inStore, pending) {
+    let html = '';
+    const items = [];
+    overdue.forEach(a => items.push({ a, type: 'overdue' }));
+    inStore.forEach(a => items.push({ a, type: 'instore' }));
+    pending.filter(a => !inStore.includes(a)).forEach(a => items.push({ a, type: 'pending' }));
+    if (items.length === 0) return '<div style="padding:6px 0;font-size:13px;color:var(--success)"><i class="fas fa-check-circle"></i> 今日暂无逾期和待处理事项</div>';
+    // 逾期排最前
+    items.sort((x, y) => (x.type === 'overdue' ? 0 : 1) - (y.type === 'overdue' ? 0 : 1));
+    return items.slice(0, 20).map(it => {
+        const { a, type } = it;
+        const badge = type === 'overdue' ? '<span class="badge badge-danger">已逾期</span>' : type === 'instore' ? '<span class="badge badge-warning">在店待做</span>' : '<span class="badge badge-primary">待处理</span>';
+        return `<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);background:${type === 'overdue' ? 'rgba(201,139,139,0.06)' : 'transparent'}">
+            <div style="flex:1">
+                <div style="font-weight:600;font-size:14px;color:${type === 'overdue' ? 'var(--danger)' : 'inherit'}">${a.name} ${badge}</div>
+                <div style="font-size:12px;color:var(--text-light);margin-top:2px">${a.date} ${a.time || ''} · ${a.project} · ${a.staff || '未分配'} · ¥${a.amount}</div>
+            </div>
+            <button class="btn btn-sm btn-primary" onclick="window.completeAppointment(${a.id})"><i class="fas fa-check"></i> 完成</button>
+        </div>`;
+    }).join('');
+}
+
+// 一键完成预约（可在首页、日历等处调用）
+window.completeAppointment = function(id) {
+    let appointments = Store.get('appointments', []);
+    const idx = appointments.findIndex(a => a.id === id);
+    if (idx < 0) return;
+    if (appointments[idx].status === 'done') return;
+    appointments[idx].status = 'done';
+    Store.set('appointments', appointments);
+    showToast('已标记为完成');
+    renderAppointmentContext();
+};
+
+function renderAppointmentContext() {
+    const content = document.getElementById('contentArea');
+    if (currentPage === 'appointment') {
+        renderAppointment(content);
     } else {
-        const yearApps = appointments.filter(a => a.date.startsWith(yearStr));
-        appCount = yearApps.length; completed = yearApps.filter(a => a.status === 'done').length;
-        revenue = yearApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
-        newCustomers = yearApps.filter(a => a.isNew).length;
+        renderDashboard(content);
     }
-    document.getElementById('dataStats').innerHTML = `
-        <div class="stat-card"><div class="stat-label">营业额</div><div class="stat-value">¥${revenue}</div><div class="stat-sub">${type === 'today' ? '今日' : type === 'month' ? '本月' : '本年'}累计</div></div>
-        <div class="stat-card"><div class="stat-label">预约数</div><div class="stat-value">${appCount}</div><div class="stat-sub">待到店 ${appCount - completed}</div></div>
-        <div class="stat-card"><div class="stat-label">已完成</div><div class="stat-value">${completed}</div><div class="stat-sub">客单价 ¥${completed > 0 ? Math.round(revenue / completed) : 0}</div></div>
-        <div class="stat-card"><div class="stat-label">新增会员</div><div class="stat-value">${newCustomers}</div><div class="stat-sub">总会员 ${members.length}</div></div>`;
+}
+
+// 一键补货（首页库存预警里点）
+window.restockQuick = function(id) {
+    let products = Store.get('products', []);
+    const idx = products.findIndex(p => p.id === id);
+    if (idx < 0) return;
+    const p = products[idx];
+    const need = Math.max(10, (p.minStock || 5) + 8);
+    const toAdd = need - p.stock;
+    products[idx].stock += toAdd;
+    Store.set('products', products);
+    showToast(`${p.name} 已补货 ${toAdd} 件，现库存 ${products[idx].stock}`);
+    renderDashboard(document.getElementById('contentArea'));
 };
 
 // ==================== 款式推荐 ====================
@@ -1694,8 +1964,9 @@ function renderStyleRecommend(container) {
                                     <div class="style-info">
                                         <h4>${s.name}</h4>
                                         <p>${s.desc || '暂无描述'}</p>
-                                        <div style="margin-top:8px;display:flex;gap:8px">
+                                        <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px">
                                             <button class="btn btn-sm btn-secondary" onclick="editStyle(${s.id})">编辑</button>
+                                            <button class="btn btn-sm btn-primary" onclick="window.viewStyleMaterials(${s.id})"><i class="fas fa-boxes"></i> 用料</button>
                                             <button class="btn btn-sm btn-danger" onclick="deleteStyle(${s.id})">删除</button>
                                         </div>
                                     </div>
@@ -1720,6 +1991,16 @@ window.copyStyleLink = function() {
 window.openStyleModal = function(editId = null) {
     const styles = Store.get('styles', []);
     const style = editId ? styles.find(s => s.id === editId) : null;
+    const products = Store.get('products', []);
+    const mats = (style && style.materials) || [];
+    const matOptions = products.length === 0 ? '<option value="">暂无产品，请先在产品统计中添加</option>' :
+        products.map(p => `<option value="${p.id}|${p.name}">${p.name}（库存${p.stock}）</option>`).join('');
+    const matRowsHtml = mats.length === 0 ? '' : mats.map((m, i) => `
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+            <select style="flex:1;padding:6px;border:1px solid var(--border);border-radius:8px;font-size:13px">${products.map(p => `<option value="${p.id}|${p.name}" ${String(p.id) === String(m.productId) ? 'selected' : ''}>${p.name}（库存${p.stock}）</option>`).join('')}</select>
+            <input type="number" style="width:56px;padding:6px;border:1px solid var(--border);border-radius:8px;font-size:13px" value="${m.qty}" min="1">
+            <button class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">&times;</button>
+        </div>`).join('');
     const modal = document.createElement('div');
     modal.className = 'modal-overlay active';
     modal.id = 'styleModal';
@@ -1731,10 +2012,27 @@ window.openStyleModal = function(editId = null) {
                 <div class="form-group"><label>描述</label><input type="text" id="styleDesc" value="${style ? style.desc || '' : ''}" placeholder="输入款式描述"></div>
                 <div class="form-group"><label>图片链接</label><input type="text" id="styleImage" value="${style ? style.image || '' : ''}" placeholder="输入图片URL"></div>
                 <div class="image-upload" onclick="document.getElementById('styleFile').click()"><i class="fas fa-cloud-upload-alt"></i><p>点击上传图片</p><input type="file" id="styleFile" accept="image/*" style="display:none" onchange="handleStyleImageUpload(this)"></div>
+                <div style="margin-top:14px">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                        <label style="font-size:13px;font-weight:600">用料清单</label>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="window.addMaterialRow()"><i class="fas fa-plus"></i> 添加用料</button>
+                    </div>
+                    <div id="materialRows" style="display:flex;flex-direction:column;gap:0">${matRowsHtml}</div>
+                </div>
             </div>
             <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('styleModal')">取消</button><button class="btn btn-primary" onclick="saveStyle(${editId || 'null'})">保存</button></div>
         </div>`;
     document.body.appendChild(modal);
+    window._materialDefaultOptions = matOptions;
+};
+
+window.addMaterialRow = function() {
+    const opts = window._materialDefaultOptions || '<option value="">暂无产品</option>';
+    const rows = document.getElementById('materialRows');
+    const div = document.createElement('div');
+    div.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:6px';
+    div.innerHTML = `<select style="flex:1;padding:6px;border:1px solid var(--border);border-radius:8px;font-size:13px">${opts}</select><input type="number" style="width:56px;padding:6px;border:1px solid var(--border);border-radius:8px;font-size:13px" value="1" min="1"><button class="btn btn-sm btn-danger" onclick="this.parentElement.remove()">&times;</button>`;
+    rows.appendChild(div);
 };
 
 window.handleStyleImageUpload = function(input) {
@@ -1749,11 +2047,62 @@ window.saveStyle = function(editId) {
     const desc = document.getElementById('styleDesc').value.trim();
     const image = document.getElementById('styleImage').value.trim();
     if (!name) { showToast('请输入款式名称'); return; }
+    // 收集用料清单
+    const materials = [];
+    const rows = document.querySelectorAll('#materialRows > div');
+    rows.forEach(r => {
+        const sel = r.querySelector('select');
+        const qtyInput = r.querySelector('input[type="number"]');
+        if (!sel || !sel.value) return;
+        const parts = sel.value.split('|');
+        const qty = parseInt(qtyInput.value) || 1;
+        materials.push({ productId: parts[0], name: parts[1], qty });
+    });
     let styles = Store.get('styles', []);
-    if (editId) { const idx = styles.findIndex(s => s.id === editId); if (idx >= 0) styles[idx] = { ...styles[idx], name, desc, image }; }
-    else { styles.push({ id: Date.now(), name, desc, image }); }
+    if (editId) { const idx = styles.findIndex(s => s.id === editId); if (idx >= 0) styles[idx] = { ...styles[idx], name, desc, image, materials }; }
+    else { styles.push({ id: Date.now(), name, desc, image, materials }); }
     Store.set('styles', styles); closeModal('styleModal'); showToast('保存成功');
     renderStyleRecommend(document.getElementById('contentArea'));
+};
+
+// 查看样品的用料清单与剩余库存
+window.viewStyleMaterials = function(id) {
+    const styles = Store.get('styles', []);
+    const products = Store.get('products', []);
+    const style = styles.find(s => s.id === id);
+    if (!style) return;
+    const mats = style.materials || [];
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'matModal';
+    let body;
+    if (mats.length === 0) {
+        body = '<div class="empty-state"><p>该款式尚未配置用料清单</p></div>';
+    } else {
+        body = mats.map(m => {
+            const prod = products.find(p => String(p.id) === String(m.productId));
+            const stock = prod ? prod.stock : 0;
+            const enough = stock >= m.qty;
+            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-light);border-radius:10px;margin-bottom:8px;border:1px solid ${enough ? 'var(--border)' : 'var(--danger)'}">
+                <div>
+                    <div style="font-weight:600;font-size:14px">${m.name} <span style="font-size:11px;color:var(--text-light)">× ${m.qty}</span></div>
+                </div>
+                <div style="text-align:right">
+                    <div style="font-weight:700;color:${enough ? 'var(--success)' : 'var(--danger)'}">剩余库存 ${stock}</div>
+                    <div style="font-size:11px;color:${enough ? 'var(--success)' : 'var(--danger)'}">${enough ? '充足，可制作' : `不足，还差 ${m.qty - stock} 件`}</div>
+                </div>
+            </div>`;
+        }).join('');
+    }
+    modal.innerHTML = `
+        <div class="modal-content">
+            <div class="modal-header"><h3>用料清单 · ${style.name}</h3><button class="close-btn" onclick="closeModal('matModal')">&times;</button></div>
+            <div class="modal-body">${body}
+                <div style="margin-top:14px;font-size:12px;color:var(--text-light)"><i class="fas fa-info-circle"></i> 展示每种用料所需的当前库存，红色表示库存不足需补货</div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary" onclick="closeModal('matModal')">知道了</button></div>
+        </div>`;
+    document.body.appendChild(modal);
 };
 
 window.editStyle = function(id) { openStyleModal(id); };
@@ -1800,8 +2149,26 @@ function renderCalendar() {
         const dayApps = appointments.filter(a => a.date === dateStr);
         const isToday = dateStr === today;
         const hasEvent = dayApps.length > 0;
-        html += `<div class="calendar-day ${isToday ? 'today' : ''} ${hasEvent ? 'has-event' : ''}" onclick="showDayAppointments('${dateStr}')"><span class="day-number">${day}</span>${hasEvent ? `<div class="day-dots">${dayApps.slice(0, 3).map(() => '<span></span>').join('')}</div>` : ''}</div>`;
+        // 三色状态：已完成绿点 / 待处理粉点 / 逾期红点（只统计该月且pending过期）
+        let doneDot = 0, pendingDot = 0, overdueDot = 0;
+        dayApps.forEach(a => {
+            if (a.status === 'done') doneDot = 1;
+            else if (a.date < today) overdueDot = 1;
+            else pendingDot = 1;
+        });
+        const dotColors = [];
+        if (doneDot) dotColors.push('#8FAE8F');
+        if (overdueDot) dotColors.push('#C98B8B');
+        if (pendingDot) dotColors.push('#C4A89A');
+        const dotsHtml = dotColors.length > 0 ? `<div class="day-dots" style="justify-content:center">${dotColors.map(c => `<span style="background:${c};display:inline-block;width:6px;height:6px;border-radius:50%;${isToday ? 'outline:1px solid #fff' : ''}"></span>`).join('')}</div>` : '';
+        html += `<div class="calendar-day ${isToday ? 'today' : ''} ${hasEvent ? 'has-event' : ''}" onclick="showDayAppointments('${dateStr}')"><span class="day-number">${day}</span>${dotsHtml}</div>`;
     }
+    // 图例
+    html += `<div style="grid-column:1/-1;display:flex;gap:16px;justify-content:center;padding:10px;font-size:11px;color:var(--text-secondary)">
+        <span style="display:flex;align-items:center;gap:5px"><i style="width:8px;height:8px;border-radius:50%;background:#8FAE8F;display:inline-block"></i>已完成</span>
+        <span style="display:flex;align-items:center;gap:5px"><i style="width:8px;height:8px;border-radius:50%;background:#C98B8B;display:inline-block"></i>已逾期</span>
+        <span style="display:flex;align-items:center;gap:5px"><i style="width:8px;height:8px;border-radius:50%;background:#C4A89A;display:inline-block"></i>待处理</span>
+    </div>`;
     grid.innerHTML = html;
 }
 
@@ -1810,6 +2177,7 @@ window.nextMonth = function() { currentCalendarMonth.setMonth(currentCalendarMon
 
 window.showDayAppointments = function(dateStr) {
     const appointments = Store.get('appointments', []);
+    const today = getTodayStr();
     const dayApps = appointments.filter(a => a.date === dateStr);
     document.getElementById('selectedDateTitle').textContent = `${formatDate(dateStr)} · ${dayApps.length}个预约`;
     const container = document.getElementById('dayAppointments');
@@ -1817,18 +2185,23 @@ window.showDayAppointments = function(dateStr) {
         container.innerHTML = `<div class="empty-state"><i class="fas fa-calendar-day"></i><p>该日期暂无预约</p></div>`;
         return;
     }
-    container.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px">${dayApps.map(app => `
-        <div style="display:flex;align-items:center;gap:12px;padding:16px;background:var(--bg-light);border-radius:12px;border:1px solid var(--border)">
-            <div style="width:12px;height:12px;border-radius:50%;background:var(--primary);flex-shrink:0"></div>
+    container.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px">${dayApps.map(app => {
+        const isDone = app.status === 'done';
+        const isOverdue = app.date < today && !isDone;
+        const dotColor = isDone ? 'var(--success)' : isOverdue ? 'var(--danger)' : 'var(--primary)';
+        return `
+        <div style="display:flex;align-items:center;gap:12px;padding:16px;background:var(--bg-light);border-radius:12px;border:1px solid ${isOverdue ? 'var(--danger)' : 'var(--border)'}">
+            <div style="width:12px;height:12px;border-radius:50%;background:${dotColor};flex-shrink:0"></div>
             <div style="flex:1">
-                <div style="font-weight:600;font-size:15px">${app.name}</div>
-                <div style="font-size:12px;color:var(--text-light);margin-top:4px">${app.project} · ${app.platform || '未知'} · ${app.time} · ¥${app.amount}</div>
+                <div style="font-weight:600;font-size:15px">${app.name} ${isDone ? '<span class="badge badge-success">已完成</span>' : isOverdue && app.status === 'pending' ? '<span class="badge badge-danger">已逾期</span>' : statusBadge(app.status)}</div>
+                <div style="font-size:12px;color:var(--text-light);margin-top:4px">${app.project} · ${app.platform || '未知'} · ${app.time} · ¥${app.amount}${app.staff ? ' · ' + app.staff : ''}</div>
             </div>
             <div style="display:flex;gap:8px">
+                ${!isDone ? `<button class="btn btn-sm btn-primary" onclick="window.completeAppointment(${app.id})">完成</button>` : ''}
                 <button class="btn btn-sm btn-secondary" onclick="editAppointment(${app.id})">编辑</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteAppointment(${app.id})">删除</button>
             </div>
-        </div>`).join('')}</div>`;
+        </div>`;}).join('')}</div>`;
 };
 
 window.editAppointment = function(id) {
@@ -1864,12 +2237,12 @@ function renderNewAppointment(container) {
     container.innerHTML = `
         <div class="fade-in-full">
             <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
-                <div class="card-header" style="flex-shrink:0"><h3>填写预约信息</h3></div>
+                <div class="card-header" style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between"><h3>填写预约信息</h3><button class="cat-manage-btn" onclick="window.openCategoryManager('new-appointment')"><i class="fas fa-tags"></i> 管理分类</button></div>
                 <div class="card-body" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:0">
                     <input type="hidden" id="appEditId" value="">
                     <div class="form-row">
                         <div class="form-group"><label>顾客姓名 *</label><input type="text" id="appName" placeholder="输入顾客姓名"></div>
-                        <div class="form-group"><label>项目 *</label><select id="appProject"><option value="">选择项目</option><option value="本甲">本甲</option><option value="甲片">甲片</option><option value="足部">足部</option><option value="美睫">美睫</option><option value="卸甲卸睫">卸甲卸睫</option><option value="护理">护理</option><option value="其他">其他</option></select></div>
+                        <div class="form-group"><label>项目 *</label><select id="appProject"><option value="">选择项目</option>${categoryOptionsHTML('project','',{placeholder:''})}</select></div>
                     </div>
                     <div class="form-row">
                         <div class="form-group"><label>日期 *</label><input type="date" id="appDate" value="${getTodayStr()}"></div>
@@ -1881,7 +2254,7 @@ function renderNewAppointment(container) {
                     </div>
                     <div class="form-row">
                         <div class="form-group"><label>是否新客</label><select id="appIsNew"><option value="no">否</option><option value="yes">是</option></select></div>
-                        <div class="form-group"><label>来源平台</label><select id="appPlatform"><option value="微信">微信</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="大众点评">大众点评</option><option value="美团">美团</option><option value="其他">其他</option></select></div>
+                        <div class="form-group"><label>来源平台</label><select id="appPlatform">${categoryOptionsHTML('platform')}</select></div>
                     </div>
                     <div class="form-group"><label>金额 (¥)</label><input type="number" id="appAmount" placeholder="输入金额" value="168"></div>
                 </div>
@@ -2663,6 +3036,7 @@ function renderDataAnalysis(container) {
     const todayRevenue = todayApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
     const monthRevenue = monthApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
     const yearRevenue = yearApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
+    const allApps = Store.get('appointments', []);
 
     container.innerHTML = `
         <div class="fade-in">
@@ -2673,8 +3047,10 @@ function renderDataAnalysis(container) {
                 <div class="stat-card"><div class="stat-label">会员总数</div><div class="stat-value">${members.length}</div><div class="stat-sub">总余额 ¥${members.reduce((s, m) => s + m.balance, 0)}</div></div>
             </div>
 
+            <div id="rangeSummaryWrap"></div>
+
             <div class="card" style="margin-bottom:20px">
-                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center"><h3>营收明细</h3><button class="btn btn-sm btn-primary" onclick="window.openAnalysisAddModal()"><i class="fas fa-plus"></i> 添加</button></div>
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>营收明细</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="cat-manage-btn" onclick="window.openCategoryManager('analysis')"><i class="fas fa-tags"></i> 管理分类</button><button class="btn btn-sm btn-primary" onclick="window.openAnalysisAddModal()"><i class="fas fa-plus"></i> 添加</button></div></div>
                 <div class="card-body">
                     <div class="tab-group">
                         <button class="tab-btn active" onclick="switchAnalysisTab(this, 'today')">今日</button>
@@ -2734,22 +3110,63 @@ function renderDataAnalysis(container) {
             document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, prevTab));
         }
     }
+    // 渲染当前范围的汇总统计
+    renderRangeSummary();
+}
+
+// 渲染当前 tab 对应时间范围的汇总统计卡片
+function computeRangeSummary(apps) {
+    const done = apps.filter(a => a.status === 'done');
+    const revenue = done.reduce((s, a) => s + a.amount, 0);
+    return {
+        count: apps.length,
+        doneCount: done.length,
+        pendingCount: apps.filter(a => a.status === 'pending').length,
+        revenue,
+        newCount: apps.filter(a => a.isNew).length,
+        avg: done.length > 0 ? Math.round(revenue / done.length) : 0
+    };
+}
+
+function renderRangeSummary() {
+    const wrap = document.getElementById('rangeSummaryWrap');
+    if (!wrap) return;
+    const type = window._analysisTab || 'today';
+    const appointments = Store.get('appointments', []);
+    const apps = filterAppsByType(appointments, type);
+    const s = computeRangeSummary(apps);
+    const titleMap = {
+        today: '今日汇总',
+        month: `本月汇总（${getMonthStr()}）`,
+        year: `本年汇总（${getYearStr()}）`,
+        custom: window._customStart && window._customEnd ? `自定义汇总（${window._customStart} 至 ${window._customEnd}）` : '自定义汇总'
+    };
+    wrap.innerHTML = `
+        <div class="card" style="margin-bottom:20px">
+            <div class="card-header"><h3>${titleMap[type]}</h3></div>
+            <div class="card-body">
+                <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+                    <div class="stat-card" style="padding:14px"><div class="stat-label">总营收</div><div class="stat-value" style="font-size:20px">¥${s.revenue}</div></div>
+                    <div class="stat-card" style="padding:14px"><div class="stat-label">订单数</div><div class="stat-value" style="font-size:20px">${s.count}</div><div class="stat-sub">已完成 ${s.doneCount} · 待处理 ${s.pendingCount}</div></div>
+                    <div class="stat-card" style="padding:14px"><div class="stat-label">新客</div><div class="stat-value" style="font-size:20px">${s.newCount}</div></div>
+                    <div class="stat-card" style="padding:14px"><div class="stat-label">客单价</div><div class="stat-value" style="font-size:20px">¥${s.avg}</div><div class="stat-sub">按已完成订单</div></div>
+                </div>
+            </div>
+        </div>`;
 }
 
 function renderAnalysisTable(apps) {
     if (apps.length === 0) return '<div class="empty-state"><p>暂无数据</p></div>';
     const staffList = Store.get('staff', []).map(s => s.name);
-    const projectOptions = ['本甲','甲片','足部','美睫','卸甲卸睫','护理','其他'].map(p => `<option value="${p}">${p}</option>`).join('');
-    const platformOptions = ['微信','小红书','抖音','大众点评','美团','其他'].map(p => `<option value="${p}">${p}</option>`).join('');
     const staffOptions = staffList.map(s => `<option value="${s}">${s}</option>`).join('');
     return `<div class="table-wrapper"><table class="data-table" style="min-width:720px"><thead><tr><th>日期</th><th>顾客</th><th>项目</th><th>人员</th><th>平台</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody>${apps.map(a => `<tr data-id="${a.id}">
 <td><input type="date" class="inline-input" value="${a.date}" onchange="window.inlineEdit(${a.id},'date',this.value)"><input type="time" class="inline-input" value="${a.time}" onchange="window.inlineEdit(${a.id},'time',this.value)" style="margin-top:2px"></td>
 <td><input type="text" class="inline-input" value="${a.name}" onchange="window.inlineEdit(${a.id},'name',this.value)"></td>
-<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'project',this.value)">${projectOptions.replace(`value="${a.project}"`,`value="${a.project}" selected`)}</select></td>
+<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'project',this.value)">${categoryOptionsHTML('project', a.project)}</select></td>
 <td><select class="inline-select" onchange="window.inlineEdit(${a.id},'staff',this.value)"><option value="">-</option>${staffOptions.replace(`value="${a.staff}"`,`value="${a.staff}" selected`)}</select></td>
-<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'platform',this.value)">${platformOptions.replace(`value="${a.platform}"`,`value="${a.platform}" selected`)}</select></td>
+<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'platform',this.value)">${categoryOptionsHTML('platform', a.platform)}</select></td>
 <td><input type="number" class="inline-input" value="${a.amount}" onchange="window.inlineEdit(${a.id},'amount',this.value)"></td>
-<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'status',this.value)"><option value="pending" ${a.status==='pending'?'selected':''}>待处理</option><option value="done" ${a.status==='done'?'selected':''}>已完成</option></select></td>
+<td><select class="inline-select" onchange="window.inlineEdit(${a.id},'status',this.value)">${statusOptionsHTML(a.status)}</select></td>
 <td style="white-space:nowrap"><button class="btn btn-sm btn-danger" onclick="window.deleteAnalysisItem(${a.id})">删除</button></td>
 </tr>`).join('')}</tbody></table></div>`;
 }
@@ -2783,6 +3200,7 @@ window.switchAnalysisTab = function(btn, type) {
     }
     const appointments = Store.get('appointments', []);
     document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, type));
+    renderRangeSummary();
 };
 
 window.applyCustomRange = function() {
@@ -2794,6 +3212,7 @@ window.applyCustomRange = function() {
     window._customEnd = eInput.value;
     const appointments = Store.get('appointments', []);
     document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, 'custom'));
+    renderRangeSummary();
 };
 
 window.toggleAnalysisStatus = function(id) {
@@ -2826,7 +3245,7 @@ window.openAnalysisEditModal = function(id) {
             <div class="modal-body">
                 <div class="form-row">
                     <div class="form-group"><label>顾客姓名</label><input type="text" id="aeName" value="${app.name}"></div>
-                    <div class="form-group"><label>项目</label><select id="aeProject"><option value="本甲" ${app.project === '本甲' ? 'selected' : ''}>本甲</option><option value="甲片" ${app.project === '甲片' ? 'selected' : ''}>甲片</option><option value="足部" ${app.project === '足部' ? 'selected' : ''}>足部</option><option value="美睫" ${app.project === '美睫' ? 'selected' : ''}>美睫</option><option value="卸甲卸睫" ${app.project === '卸甲卸睫' ? 'selected' : ''}>卸甲卸睫</option><option value="护理" ${app.project === '护理' ? 'selected' : ''}>护理</option><option value="其他" ${app.project === '其他' ? 'selected' : ''}>其他</option></select></div>
+                    <div class="form-group"><label>项目</label><select id="aeProject">${categoryOptionsHTML('project', app.project)}</select></div>
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>日期</label><input type="date" id="aeDate" value="${app.date}"></div>
@@ -2834,11 +3253,11 @@ window.openAnalysisEditModal = function(id) {
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>人员</label><select id="aeStaff"><option value="">-</option>${staffOptions}</select></div>
-                    <div class="form-group"><label>平台</label><select id="aePlatform"><option value="微信" ${app.platform === '微信' ? 'selected' : ''}>微信</option><option value="小红书" ${app.platform === '小红书' ? 'selected' : ''}>小红书</option><option value="抖音" ${app.platform === '抖音' ? 'selected' : ''}>抖音</option><option value="大众点评" ${app.platform === '大众点评' ? 'selected' : ''}>大众点评</option><option value="美团" ${app.platform === '美团' ? 'selected' : ''}>美团</option><option value="其他" ${app.platform === '其他' ? 'selected' : ''}>其他</option></select></div>
+                    <div class="form-group"><label>平台</label><select id="aePlatform">${categoryOptionsHTML('platform', app.platform)}</select></div>
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>金额 (¥)</label><input type="number" id="aeAmount" value="${app.amount}"></div>
-                    <div class="form-group"><label>状态</label><select id="aeStatus"><option value="pending" ${app.status === 'pending' ? 'selected' : ''}>待处理</option><option value="done" ${app.status === 'done' ? 'selected' : ''}>已完成</option></select></div>
+                    <div class="form-group"><label>状态</label><select id="aeStatus">${statusOptionsHTML(app.status)}</select></div>
                 </div>
             </div>
             <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('analysisEditModal')">取消</button><button class="btn btn-primary" onclick="window.saveAnalysisEdit(${id})">保存</button></div>
@@ -2854,7 +3273,7 @@ window.saveAnalysisEdit = function(id) {
     const staff = document.getElementById('aeStaff').value;
     const platform = document.getElementById('aePlatform').value;
     const amount = parseFloat(document.getElementById('aeAmount').value) || 0;
-    const status = document.getElementById('aeStatus').value;
+    const status = statusTextToValue(document.getElementById('aeStatus').value);
     if (!name) { showToast('请输入姓名'); return; }
     let appointments = Store.get('appointments', []);
     const idx = appointments.findIndex(a => a.id === id);
@@ -2880,7 +3299,7 @@ window.openAnalysisAddModal = function() {
             <div class="modal-body">
                 <div class="form-row">
                     <div class="form-group"><label>顾客姓名</label><input type="text" id="aaName" value=""></div>
-                    <div class="form-group"><label>项目</label><select id="aaProject"><option value="本甲">本甲</option><option value="甲片">甲片</option><option value="足部">足部</option><option value="美睫">美睫</option><option value="卸甲卸睫">卸甲卸睫</option><option value="护理">护理</option><option value="其他">其他</option></select></div>
+                    <div class="form-group"><label>项目</label><select id="aaProject">${categoryOptionsHTML('project', '本甲')}</select></div>
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>日期</label><input type="date" id="aaDate" value="${today}"></div>
@@ -2888,11 +3307,11 @@ window.openAnalysisAddModal = function() {
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>人员</label><select id="aaStaff"><option value="">-</option>${staffOptions}</select></div>
-                    <div class="form-group"><label>平台</label><select id="aaPlatform"><option value="微信">微信</option><option value="小红书">小红书</option><option value="抖音">抖音</option><option value="大众点评">大众点评</option><option value="美团">美团</option><option value="其他">其他</option></select></div>
+                    <div class="form-group"><label>平台</label><select id="aaPlatform">${categoryOptionsHTML('platform', '微信')}</select></div>
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>金额 (¥)</label><input type="number" id="aaAmount" value=""></div>
-                    <div class="form-group"><label>状态</label><select id="aaStatus"><option value="pending">待处理</option><option value="done">已完成</option></select></div>
+                    <div class="form-group"><label>状态</label><select id="aaStatus">${statusOptionsHTML('待处理')}</select></div>
                 </div>
             </div>
             <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('analysisAddModal')">取消</button><button class="btn btn-primary" onclick="window.saveAnalysisAdd()">保存</button></div>
@@ -2908,7 +3327,7 @@ window.saveAnalysisAdd = function() {
     const staff = document.getElementById('aaStaff').value;
     const platform = document.getElementById('aaPlatform').value;
     const amount = parseFloat(document.getElementById('aaAmount').value) || 0;
-    const status = document.getElementById('aaStatus').value;
+    const status = statusTextToValue(document.getElementById('aaStatus').value);
     if (!name) { showToast('请输入姓名'); return; }
     let appointments = Store.get('appointments', []);
     const newId = appointments.length > 0 ? Math.max(...appointments.map(a => a.id)) + 1 : 1;
@@ -2933,6 +3352,7 @@ window.inlineEdit = function(id, field, value) {
     const idx = appointments.findIndex(a => a.id === id);
     if (idx >= 0) {
         if (field === 'amount') value = parseFloat(value) || 0;
+        if (field === 'status') value = statusTextToValue(value);
         appointments[idx][field] = value;
         Store.set('appointments', appointments);
         showToast('已修改');
@@ -2940,6 +3360,76 @@ window.inlineEdit = function(id, field, value) {
         renderDataAnalysis(document.getElementById('contentArea'));
     }
 };
+
+// ==================== 自定义分类管理弹窗 ====================
+// 在分析页/预约页/新建预约页均可调起，统一管理"项目/来源平台/状态"三类标签
+window.openCategoryManager = function(from) {
+    const dims = [
+        { type: 'project', label: '项目' },
+        { type: 'platform', label: '来源平台' },
+        { type: 'status', label: '状态' }
+    ];
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'categoryManagerModal';
+    modal.innerHTML = `
+        <div class="modal-content">
+            <div class="modal-header"><h3><i class="fas fa-tags"></i> 管理自定义分类</h3><button class="close-btn" onclick="closeModal('categoryManagerModal')">&times;</button></div>
+            <div class="modal-body" style="max-height:60vh;overflow-y:auto">
+                <p style="font-size:12px;color:var(--text-light);margin-bottom:10px">可为本工作台各模块新增下拉分类。内置选项无法删除，自定义选项可删除。</p>
+                ${dims.map(d => `
+                <div style="margin-bottom:14px">
+                    <div style="font-weight:600;font-size:13px;color:var(--text-primary);margin-bottom:6px">${d.label}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px" id="catTags_${d.type}">${catTagChips(d.type)}</div>
+                    <div style="display:flex;gap:6px">
+                        <input type="text" id="catInput_${d.type}" placeholder="输入新${d.label}" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){window.addCustomCat('${d.type}',document.getElementById('catInput_${d.type}').value)}">
+                        <button class="btn btn-sm btn-primary" onclick="window.addCustomCat('${d.type}',document.getElementById('catInput_${d.type}').value)">＋新增</button>
+                    </div>
+                </div>`).join('')}
+            </div>
+            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('categoryManagerModal')">完成</button></div>
+        </div>`;
+    document.body.appendChild(modal);
+    window._catReturn = from || null;
+};
+
+function catTagChips(type) {
+    const all = catAllValues(type);
+    const builtin = CAT_DEFAULTS[type] || [];
+    return all.map(v => {
+        const isBuiltin = builtin.indexOf(v) >= 0;
+        const del = isBuiltin ? '' : `<span class="cat-tag-del" onclick="window.delCustomCat('${type}','${v}')">×</span>`;
+        const chipCls = isBuiltin ? 'cat-tag builtin' : 'cat-tag custom';
+        return `<span class="${chipCls}">${v}${del}</span>`;
+    }).join('');
+}
+
+window.addCustomCat = function(type, value) {
+    if (!CAT_DEFAULTS[type]) return;
+    const input = document.getElementById(`catInput_${type}`);
+    const ok = addCustomCategory(type, value);
+    if (input) input.value = '';
+    if (!ok) return;
+    const wrap = document.getElementById(`catTags_${type}`);
+    if (wrap) wrap.innerHTML = catTagChips(type);
+    showToast('已新增分类');
+};
+
+window.delCustomCat = function(type, value) {
+    const ok = removeCustomCategory(type, value);
+    if (!ok) return;
+    const wrap = document.getElementById(`catTags_${type}`);
+    if (wrap) wrap.innerHTML = catTagChips(type);
+    showToast('已删除该分类');
+};
+
+// 渲染当前状态为徽标(兼容默认 + 自定义状态)
+function statusBadge(status) {
+    const txt = catStatusText(status);
+    if (status === 'done') return '<span class="badge badge-success">已完成</span>';
+    if (status === 'pending') return '<span class="badge badge-warning">待处理</span>';
+    return `<span class="badge" style="background:#EDE3EF;color:#7A5A8A">${txt}</span>`;
+}
 
 // ==================== 通用 CSV 导出 ====================
 window.exportCSV = function(filename, headers, rows) {
@@ -2966,7 +3456,7 @@ window.exportAnalysisCSV = function() {
     const revenue = apps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
     window.exportCSV(`营收明细_${type}_${getTodayStr()}.csv`,
         ['日期', '时间', '顾客', '项目', '人员', '平台', '金额', '状态'],
-        [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, a.status === 'done' ? '已完成' : '待处理']),
+        [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, catStatusText(a.status)]),
          ['', '', '', '', '', '总营收', revenue, '']]);
 };
 
