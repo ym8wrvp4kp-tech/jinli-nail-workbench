@@ -1532,7 +1532,7 @@ function initDefaultData() {
 // ==================== 自定义分类系统 ====================
 // 各维度的默认选项(始终显示在最前)，自定义项由用户在分类管理中追加
 const CAT_DEFAULTS = {
-    project: ['本甲', '甲片', '足部', '美睫', '卸甲卸睫', '护理', '会员', '其他'],
+    project: ['本甲', '甲片', '足部', '美睫', '卸甲卸睫', '护理', '会员', '扣卡', '其他'],
     platform: ['微信', '小红书', '抖音', '大众点评', '美团', '其他'],
     status: ['待处理', '已完成']
 };
@@ -1611,6 +1611,28 @@ function statusValueFromText(txt) {
 }
 function statusTextToValue(txt) {
     return statusValueFromText(txt);
+}
+
+// ==================== 营收口径 ====================
+// 某些项目属于"非现金新增营收"（如扣卡：从会员预存余额中扣减），其已完成订单不计入总营收/业绩/客单价。
+// 只需在下方数组中增加项目名，即可让该项目金额自动退出各项营收汇总，但预约数/完成数仍照常统计。
+const REV_EXCLUDED_PROJECTS = ['扣卡'];
+
+// 是否为"计入营收的已完成订单"：状态已完成且项目不在排除清单
+function isPaidDone(a) {
+    return a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) < 0;
+}
+// 计算某批预约中"应计入营收"的已完成订单金额之和
+function paidRevenue(apps) {
+    return apps.reduce((s, a) => isPaidDone(a) ? s + (Number(a.amount) || 0) : s, 0);
+}
+// 某批预约中"应计入营收"的已完成订单数(用于客单价等口径)
+function paidDoneCount(apps) {
+    return apps.filter(isPaidDone).length;
+}
+// 某批预约中"不计入营收"的已完成订单金额合计(供参考/提示)
+function excludedRevenue(apps) {
+    return apps.reduce((s, a) => (a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) >= 0) ? s + (Number(a.amount) || 0) : s, 0);
 }
 
 function showToast(message) {
@@ -1723,7 +1745,7 @@ function getTrendData(appointments) {
             label: `${d.getMonth() + 1}/${d.getDate()}`,
             date: ds,
             count: dayApps.length,
-            revenue: dayApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0),
+            revenue: paidRevenue(dayApps),
             isToday: i === 0
         });
     }
@@ -1784,7 +1806,7 @@ function renderDashboard(container) {
     const pendingToday = todayApps.filter(a => a.status === 'pending');
     const inStore = pendingToday.filter(a => a.time && a.time <= curTime);
     const completedToday = todayApps.filter(a => a.status === 'done');
-    const todayRevenue = completedToday.reduce((s, a) => s + a.amount, 0);
+    const todayRevenue = paidRevenue(todayApps);
     // 物料汇总：库存总件数
     const totalStock = products.reduce((s, p) => s + (p.stock || 0), 0);
     const sampleCount = styles.length;
@@ -3033,9 +3055,9 @@ function renderDataAnalysis(container) {
     const monthApps = appointments.filter(a => a.date.startsWith(monthStr));
     const yearApps = appointments.filter(a => a.date.startsWith(yearStr));
 
-    const todayRevenue = todayApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
-    const monthRevenue = monthApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
-    const yearRevenue = yearApps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
+    const todayRevenue = paidRevenue(todayApps);
+    const monthRevenue = paidRevenue(monthApps);
+    const yearRevenue = paidRevenue(yearApps);
     const allApps = Store.get('appointments', []);
 
     container.innerHTML = `
@@ -3117,14 +3139,15 @@ function renderDataAnalysis(container) {
 // 渲染当前 tab 对应时间范围的汇总统计卡片
 function computeRangeSummary(apps) {
     const done = apps.filter(a => a.status === 'done');
-    const revenue = done.reduce((s, a) => s + a.amount, 0);
+    const revenue = paidRevenue(apps);
+    const pdCount = paidDoneCount(apps);
     return {
         count: apps.length,
         doneCount: done.length,
         pendingCount: apps.filter(a => a.status === 'pending').length,
         revenue,
         newCount: apps.filter(a => a.isNew).length,
-        avg: done.length > 0 ? Math.round(revenue / done.length) : 0
+        avg: pdCount > 0 ? Math.round(revenue / pdCount) : 0
     };
 }
 
@@ -3135,6 +3158,8 @@ function renderRangeSummary() {
     const appointments = Store.get('appointments', []);
     const apps = filterAppsByType(appointments, type);
     const s = computeRangeSummary(apps);
+    const exRev = excludedRevenue(apps);
+    const exNote = exRev > 0 ? `<div class="stat-sub">已剔除${REV_EXCLUDED_PROJECTS.join('/')} ${exRev} 元</div>` : '';
     const titleMap = {
         today: '今日汇总',
         month: `本月汇总（${getMonthStr()}）`,
@@ -3146,7 +3171,7 @@ function renderRangeSummary() {
             <div class="card-header"><h3>${titleMap[type]}</h3></div>
             <div class="card-body">
                 <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
-                    <div class="stat-card" style="padding:14px"><div class="stat-label">总营收</div><div class="stat-value" style="font-size:20px">¥${s.revenue}</div></div>
+                    <div class="stat-card" style="padding:14px"><div class="stat-label">总营收</div><div class="stat-value" style="font-size:20px">¥${s.revenue}</div>${exNote}</div>
                     <div class="stat-card" style="padding:14px"><div class="stat-label">订单数</div><div class="stat-value" style="font-size:20px">${s.count}</div><div class="stat-sub">已完成 ${s.doneCount} · 待处理 ${s.pendingCount}</div></div>
                     <div class="stat-card" style="padding:14px"><div class="stat-label">新客</div><div class="stat-value" style="font-size:20px">${s.newCount}</div></div>
                     <div class="stat-card" style="padding:14px"><div class="stat-label">客单价</div><div class="stat-value" style="font-size:20px">¥${s.avg}</div><div class="stat-sub">按已完成订单</div></div>
@@ -3453,11 +3478,14 @@ window.exportAnalysisCSV = function() {
     const type = window._analysisTab || 'today';
     const apps = filterAppsByType(appointments, type);
     if (apps.length === 0) { showToast('当前没有可导出的数据'); return; }
-    const revenue = apps.filter(a => a.status === 'done').reduce((s, a) => s + a.amount, 0);
+    const revenue = paidRevenue(apps);
+    const exRev = excludedRevenue(apps);
+    const footer = exRev > 0 ? ['', '', '', '', '', '剔除' + REV_EXCLUDED_PROJECTS.join('/'), exRev, ''] : null;
     window.exportCSV(`营收明细_${type}_${getTodayStr()}.csv`,
         ['日期', '时间', '顾客', '项目', '人员', '平台', '金额', '状态'],
         [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, catStatusText(a.status)]),
-         ['', '', '', '', '', '总营收', revenue, '']]);
+         ['', '', '', '', '', '总营收', revenue, ''],
+         ...(footer ? [footer] : [])]);
 };
 
 // ==================== 员工业绩提成 ====================
@@ -3484,7 +3512,7 @@ function renderStaffPerformance(container) {
     const staff = Store.get('staff', []);
     const appointments = Store.get('appointments', []);
     const apps = filterAppsForPerf(appointments);
-    const doneApps = apps.filter(a => a.status === 'done');
+    const doneApps = apps.filter(isPaidDone);
     const totalRevenue = doneApps.reduce((s, a) => s + a.amount, 0);
     let totalCommission = 0;
     const perfData = staff.map(s => {
@@ -3524,6 +3552,7 @@ function renderStaffPerformance(container) {
                 <div class="card-header"><h3>提成说明</h3></div>
                 <div class="card-body" style="font-size:13px;color:var(--text-secondary);line-height:1.8">
                     · 业绩统计来自「数据分析」中已标记为 <b>已完成</b> 的订单，按订单上的「人员」归属计算<br>
+                    · 项目为「扣卡」等不计入营收的订单自动剔除，不产生业绩与提成<br>
                     · 提成比例可直接在上方表格中修改，立即生效并自动保存<br>
                     · 提成金额 = 营收额 × 提成比例
                 </div>
@@ -3583,7 +3612,7 @@ window.setCommissionRate = function(staffId, percentVal) {
 window.exportPerfCSV = function() {
     const staff = Store.get('staff', []);
     const appointments = Store.get('appointments', []);
-    const apps = filterAppsForPerf(appointments).filter(a => a.status === 'done');
+    const apps = filterAppsForPerf(appointments).filter(isPaidDone);
     if (staff.length === 0) { showToast('暂无员工数据'); return; }
     const type = window._perfTab === 'month' ? '本月' : window._perfTab === 'year' ? '本年' : `${window._perfCustomStart}至${window._perfCustomEnd}`;
     const rows = staff.map(s => {
