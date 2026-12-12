@@ -1449,13 +1449,11 @@ const Store = {
 };
 
 function initDefaultData() {
-    // 版本号：每次更新数据结构时递增，强制刷新数据
-    const DATA_VERSION = '4';
+    // 版本标记：仅用于记录数据结构版本，绝不清除用户数据
+    // （旧版本会在此清空所有 jinli_ 数据导致用户历史数据丢失，已移除）
+    const DATA_VERSION = '5';
     const storedVersion = localStorage.getItem('jinli_data_version');
     if (storedVersion !== DATA_VERSION) {
-        Object.keys(localStorage).forEach(key => {
-            if (key.startsWith('jinli_')) localStorage.removeItem(key);
-        });
         localStorage.setItem('jinli_data_version', DATA_VERSION);
     }
 
@@ -1527,6 +1525,22 @@ function initDefaultData() {
     if (!Store.get('customCategories')) {
         Store.set('customCategories', { project: [], platform: [], status: [] });
     }
+    // 自动备份：每天首次打开时存一份快照，数据误删/清空时可在"数据备份与恢复"页一键回滚
+    autoBackupOncePerDay();
+}
+
+// 每天自动备份一次全量数据（备份 key 用 jinli_ 前缀，随导出备份一并带走）
+function autoBackupOncePerDay() {
+    const today = getTodayStr();
+    const lastDay = Store.get('autoBackupDay', '');
+    if (lastDay === today) return;
+    const backup = { _backupTime: new Date().toISOString(), _app: 'jinli-nail-workbench', _auto: true };
+    Object.keys(localStorage).forEach(k => {
+        if (k.startsWith('jinli_') && k !== 'jinli_autoBackup' && k !== 'jinli_autoBackupDay') {
+            try { backup[k] = JSON.parse(localStorage.getItem(k)); } catch (e) {}
+        }
+    });
+    try { Store.set('autoBackup', backup); Store.set('autoBackupDay', today); } catch (e) {}
 }
 
 // ==================== 自定义分类系统 ====================
@@ -3092,7 +3106,8 @@ function renderDataAnalysis(container) {
                 <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>营收明细</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="cat-manage-btn" onclick="window.openCategoryManager('analysis')"><i class="fas fa-tags"></i> 管理分类</button><button class="btn btn-sm btn-primary" onclick="window.openAnalysisAddModal()"><i class="fas fa-plus"></i> 添加</button></div></div>
                 <div class="card-body">
                     <div class="tab-group">
-                        <button class="tab-btn active" onclick="switchAnalysisTab(this, 'today')">今日</button>
+                        <button class="tab-btn active" onclick="switchAnalysisTab(this, 'all')">全部</button>
+                        <button class="tab-btn" onclick="switchAnalysisTab(this, 'today')">今日</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'month')">本月</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'year')">本年</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'custom')">自定义</button>
@@ -3106,7 +3121,7 @@ function renderDataAnalysis(container) {
                         <button class="btn btn-sm btn-primary" style="margin-left:auto" onclick="window.exportAnalysisCSV()"><i class="fas fa-download"></i> 导出报表</button>
                     </div>
                     <div id="analysisTable">
-                        ${renderAnalysisTable(todayApps)}
+                        ${renderAnalysisTable(filterAppsByType(appointments, window._analysisTab || 'all'))}
                     </div>
                 </div>
             </div>
@@ -3129,8 +3144,8 @@ function renderDataAnalysis(container) {
         </div>`;
     // 恢复之前的 tab 选择状态（编辑数据后不跳回"今日"）
     const prevTab = window._analysisTab;
-    if (prevTab && prevTab !== 'today') {
-        const idxMap = { month: 1, year: 2, custom: 3 };
+    if (prevTab && prevTab !== 'all') {
+        const idxMap = { today: 1, month: 2, year: 3, custom: 4 };
         const btns = container.querySelectorAll('.tab-btn');
         const btn = btns[idxMap[prevTab]];
         if (btn) {
@@ -3171,13 +3186,14 @@ function computeRangeSummary(apps) {
 function renderRangeSummary() {
     const wrap = document.getElementById('rangeSummaryWrap');
     if (!wrap) return;
-    const type = window._analysisTab || 'today';
+    const type = window._analysisTab || 'all';
     const appointments = Store.get('appointments', []);
     const apps = filterAppsByType(appointments, type);
     const s = computeRangeSummary(apps);
     const exRev = excludedRevenue(apps);
     const exNote = exRev > 0 ? `<div class="stat-sub">已剔除${REV_EXCLUDED_PROJECTS.join('/')} ${exRev} 元</div>` : '';
     const titleMap = {
+        all: `全部汇总（共 ${appointments.length} 条）`,
         today: '今日汇总',
         month: `本月汇总（${getMonthStr()}）`,
         year: `本年汇总（${getYearStr()}）`,
@@ -3185,8 +3201,9 @@ function renderRangeSummary() {
     };
     wrap.innerHTML = `
         <div class="card" style="margin-bottom:20px">
-            <div class="card-header"><h3>${titleMap[type]}</h3></div>
+            <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>${titleMap[type]}</h3>${type !== 'all' && appointments.length > 0 ? `<button class="btn btn-sm btn-secondary" onclick="window.switchAnalysisTab(document.querySelectorAll('.tab-group .tab-btn')[0],'all')"><i class="fas fa-list"></i> 查看全部 ${appointments.length} 条</button>` : ''}</div>
             <div class="card-body">
+                ${type !== 'all' && apps.length === 0 && appointments.length > 0 ? `<div style="padding:12px 14px;margin-bottom:14px;background:#FFF8E1;border:1px solid #FFE082;border-radius:10px;font-size:13px;color:#8A6D1F">当前时间段没有记录，但你有 <b>${appointments.length}</b> 条历史数据。点击「查看全部」或切换「本年」即可看到。</div>` : ''}
                 <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
                     <div class="stat-card" style="padding:14px"><div class="stat-label">总营收</div><div class="stat-value" style="font-size:20px">¥${s.revenue}</div>${exNote}</div>
                     <div class="stat-card" style="padding:14px"><div class="stat-label">订单数</div><div class="stat-value" style="font-size:20px">${s.count}</div><div class="stat-sub">已完成 ${s.doneCount} · 待处理 ${s.pendingCount}</div></div>
@@ -3217,6 +3234,7 @@ function filterAppsByType(appointments, type) {
     const today = getTodayStr();
     const monthStr = getMonthStr();
     const yearStr = getYearStr();
+    if (type === 'all') return appointments.slice().sort((x, y) => (y.date || '').localeCompare(x.date || ''));
     if (type === 'today') return appointments.filter(a => a.date === today);
     if (type === 'month') return appointments.filter(a => a.date.startsWith(monthStr));
     if (type === 'year') return appointments.filter(a => a.date.startsWith(yearStr));
@@ -3265,7 +3283,7 @@ window.toggleAnalysisStatus = function(id) {
         Store.set('appointments', appointments);
         showToast(appointments[idx].status === 'done' ? '已标为完成' : '已标为待处理');
         // 刷新当前tab
-        const type = window._analysisTab || 'today';
+        const type = window._analysisTab || 'all';
         document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, type));
         // 刷新营收卡片
         renderDataAnalysis(document.getElementById('contentArea'));
@@ -3492,13 +3510,14 @@ window.exportCSV = function(filename, headers, rows) {
 
 window.exportAnalysisCSV = function() {
     const appointments = Store.get('appointments', []);
-    const type = window._analysisTab || 'today';
+    const type = window._analysisTab || 'all';
     const apps = filterAppsByType(appointments, type);
     if (apps.length === 0) { showToast('当前没有可导出的数据'); return; }
     const revenue = paidRevenue(apps);
     const exRev = excludedRevenue(apps);
     const footer = exRev > 0 ? ['', '', '', '', '', '剔除' + REV_EXCLUDED_PROJECTS.join('/'), exRev, ''] : null;
-    window.exportCSV(`营收明细_${type}_${getTodayStr()}.csv`,
+    const labelMap = { all: '全部', today: '今日', month: '本月', year: '本年', custom: '自定义' };
+    window.exportCSV(`营收明细_${labelMap[type] || type}_${getTodayStr()}.csv`,
         ['日期', '时间', '顾客', '项目', '人员', '平台', '金额', '状态'],
         [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, catStatusText(a.status)]),
          ['', '', '', '', '', '总营收', revenue, ''],
@@ -3506,7 +3525,8 @@ window.exportAnalysisCSV = function() {
 };
 
 // ==================== 员工业绩提成 ====================
-window._perfTab = 'month';
+window._analysisTab = 'all'; // 数据分析默认查看"全部"，避免历史数据被"今日"筛选隐藏
+window._perfTab = 'all';     // 员工业绩默认查看"全部"，打开即可见全部历史数据
 window._perfCustomStart = '';
 window._perfCustomEnd = '';
 
@@ -3514,6 +3534,7 @@ function filterAppsForPerf(appointments) {
     const type = window._perfTab;
     const monthStr = getMonthStr();
     const yearStr = getYearStr();
+    if (type === 'all') return appointments;
     if (type === 'month') return appointments.filter(a => a.date.startsWith(monthStr));
     if (type === 'year') return appointments.filter(a => a.date.startsWith(yearStr));
     if (type === 'custom') {
@@ -3568,6 +3589,7 @@ function renderStaffPerformance(container) {
                 <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>业绩统计</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-secondary" onclick="window.openPerfStaffModal()"><i class="fas fa-user-plus"></i> 添加员工</button><button class="btn btn-sm btn-primary" onclick="window.exportPerfCSV()"><i class="fas fa-download"></i> 导出报表</button></div></div>
                 <div class="card-body">
                     <div class="tab-group">
+                        <button class="tab-btn ${window._perfTab === 'all' ? 'active' : ''}" onclick="window.switchPerfTab('all')">全部</button>
                         <button class="tab-btn ${window._perfTab === 'month' ? 'active' : ''}" onclick="window.switchPerfTab('month')">本月</button>
                         <button class="tab-btn ${window._perfTab === 'year' ? 'active' : ''}" onclick="window.switchPerfTab('year')">本年</button>
                         <button class="tab-btn ${window._perfTab === 'custom' ? 'active' : ''}" onclick="window.switchPerfTab('custom')">自定义</button>
@@ -3588,7 +3610,8 @@ function renderStaffPerformance(container) {
                     · 业绩统计来自「数据分析」中已标记为 <b>已完成</b> 的订单，按订单上的「人员」归属计算<br>
                     · 现金订单按员工提成比例计提；项目为「扣卡」的订单按同比例单独计提<br>
                     · 项目为「会员」的充值订单<b>固定按 10% 计提</b>，不随员工个人比例变化<br>
-                    · 提成比例可直接在上方表格中修改，立即生效并自动保存<br>
+                    · <b>员工姓名/职位/提成比例可直接在表格中修改</b>，行末 ✎ 可编辑、× 可删除，修改后立即保存到所有页面<br>
+                    · 修改员工姓名时，其名下所有预约记录会自动同步新名字，业绩不丢失<br>
                     · 总提成 = 现金提成 + 会员充值提成 + 扣卡提成
                 </div>
             </div>
@@ -3597,9 +3620,9 @@ function renderStaffPerformance(container) {
 
 function renderPerfTable(perfData) {
     if (perfData.length === 0) return '<div class="empty-state"><p>暂无员工，请点击右上角「+ 添加员工」</p></div>';
-    return `<div class="table-wrapper"><table class="data-table" style="min-width:1020px"><thead><tr><th>员工</th><th>角色</th><th>现金单数</th><th>现金营收</th><th>会员充值</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>会员提成(10%)</th><th>扣卡提成</th><th>总提成</th></tr></thead><tbody>${perfData.map(p => `<tr>
-        <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${p.color || 'var(--primary)'};margin-right:6px"></span>${p.name}</td>
-        <td>${p.role || '-'}</td>
+    return `<div class="table-wrapper"><table class="data-table" style="min-width:1120px"><thead><tr><th>员工</th><th>角色</th><th>现金单数</th><th>现金营收</th><th>会员充值</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>会员提成(10%)</th><th>扣卡提成</th><th>总提成</th><th>操作</th></tr></thead><tbody>${perfData.map(p => `<tr>
+        <td><input type="text" class="inline-input" style="width:80px" value="${p.name}" onchange="window.editPerfStaffField(${p.id},'name',this.value)"></td>
+        <td><input type="text" class="inline-input" style="width:90px" value="${p.role || ''}" onchange="window.editPerfStaffField(${p.id},'role',this.value)"></td>
         <td>${p.count}<span style="color:var(--text-light);font-size:11px"> ·充${p.memberCount} ·扣${p.deductCount}</span></td>
         <td style="font-weight:600">¥${p.revenue}</td>
         <td style="font-weight:600;color:var(--success)">¥${p.memberAmount}</td>
@@ -3609,6 +3632,7 @@ function renderPerfTable(perfData) {
         <td style="font-weight:600;color:var(--success)">¥${p.memberCommission}</td>
         <td style="font-weight:600;color:var(--warning)">¥${p.deductCommission}</td>
         <td style="color:var(--primary-dark);font-weight:600">¥${p.totalCommission}</td>
+        <td style="white-space:nowrap"><button class="btn btn-sm btn-secondary" style="padding:4px 8px" onclick="window.openPerfStaffModal(${p.id})" title="编辑员工">✎</button> <button class="btn btn-sm btn-danger" style="padding:4px 8px" onclick="window.deletePerfStaff(${p.id})" title="删除员工">×</button></td>
     </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -3650,39 +3674,103 @@ window.setCommissionRate = function(staffId, percentVal) {
 };
 
 // 在员工业绩页添加员工（数据与排班管理共用 Store staff，保存后所有页面同步）
-window.openPerfStaffModal = function() {
+window.openPerfStaffModal = function(editId = null) {
+    const existing = document.getElementById('perfStaffModal');
+    if (existing) existing.remove();
+    const staff = Store.get('staff', []);
+    const s = editId != null ? staff.find(x => x.id === editId) : null;
+    const role = s ? (s.role || '') : '美甲师';
+    const roleOpts = ['美甲师', '美睫师', '美甲美睫师', '店长'];
+    if (s && role && roleOpts.indexOf(role) < 0) roleOpts.push(role); // 保留自定义职位
     const modal = document.createElement('div');
     modal.className = 'modal-overlay active';
     modal.id = 'perfStaffModal';
     modal.innerHTML = `
         <div class="modal-content" style="max-width:420px">
-            <div class="modal-header"><h3><i class="fas fa-user-plus"></i> 添加员工</h3><button class="close-btn" onclick="closeModal('perfStaffModal')">&times;</button></div>
+            <div class="modal-header"><h3><i class="fas fa-${s ? 'user-edit' : 'user-plus'}"></i> ${s ? '编辑员工' : '添加员工'}</h3><button class="close-btn" onclick="closeModal('perfStaffModal')">&times;</button></div>
             <div class="modal-body">
-                <div class="form-group"><label>姓名 *</label><input type="text" id="psName" placeholder="输入员工姓名"></div>
-                <div class="form-group"><label>职位</label><select id="psRole"><option value="美甲师">美甲师</option><option value="美睫师">美睫师</option><option value="美甲美睫师">美甲美睫师</option><option value="店长">店长</option></select></div>
-                <div class="form-group"><label>提成比例 (%) · 会员充值固定10%不受此项影响</label><input type="number" id="psRate" value="30" min="0" max="100"></div>
+                <div class="form-group"><label>姓名 *</label><input type="text" id="psName" value="${s ? s.name : ''}" placeholder="输入员工姓名"></div>
+                <div class="form-group"><label>职位</label><select id="psRole">${roleOpts.map(r => `<option value="${r}" ${r === role ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+                <div class="form-group"><label>自定义职位（可选，填写后覆盖上方选择）</label><input type="text" id="psRoleCustom" placeholder="如：学徒、店长助理"></div>
+                <div class="form-group"><label>提成比例 (%) · 会员充值固定10%不受此项影响</label><input type="number" id="psRate" value="${s ? Math.round((s.commissionRate != null ? s.commissionRate : 0.3) * 100) : 30}" min="0" max="100"></div>
             </div>
-            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('perfStaffModal')">取消</button><button class="btn btn-primary" onclick="window.savePerfStaff()">保存</button></div>
+            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('perfStaffModal')">取消</button><button class="btn btn-primary" onclick="window.savePerfStaff(${s ? s.id : 'null'})">保存</button></div>
         </div>`;
     document.body.appendChild(modal);
     setTimeout(() => { const el = document.getElementById('psName'); if (el) el.focus(); }, 100);
 };
 
-window.savePerfStaff = function() {
+window.savePerfStaff = function(editId = null) {
     const name = (document.getElementById('psName').value || '').trim();
-    const role = document.getElementById('psRole').value || '美甲师';
+    const customRole = (document.getElementById('psRoleCustom').value || '').trim();
+    const role = customRole || (document.getElementById('psRole').value || '美甲师');
     let rate = parseFloat(document.getElementById('psRate').value);
     if (isNaN(rate) || rate < 0) rate = 0;
     if (rate > 100) rate = 100;
     if (!name) { showToast('请输入员工姓名'); return; }
     let staff = Store.get('staff', []);
-    if (staff.some(s => s.name === name)) { showToast('该员工已存在'); return; }
+    const editNumericId = editId != null ? Number(editId) : null;
+    const dup = staff.some(s => s.name === name && s.id !== editNumericId);
+    if (dup) { showToast('该员工已存在'); return; }
     const colors = ['#D4A5A5', '#A5B8C4', '#B8A088', '#A5C4A5', '#C4A5C4', '#A5C4C4'];
-    staff.push({ id: Date.now(), name, role, color: colors[staff.length % colors.length], commissionRate: rate / 100 });
+    if (editNumericId != null) {
+        const idx = staff.findIndex(s => s.id === editNumericId);
+        if (idx < 0) { showToast('员工不存在'); return; }
+        const oldName = staff[idx].name;
+        staff[idx] = { ...staff[idx], name, role, commissionRate: rate / 100 };
+        // 若改名，同步更新所有预约/营收明细里的"人员"字段，业绩不丢失
+        if (oldName !== name) {
+            let apps = Store.get('appointments', []);
+            apps.forEach(a => { if (a.staff === oldName) a.staff = name; });
+            Store.set('appointments', apps);
+        }
+        showToast(`已更新员工：${name}（${role}）`);
+    } else {
+        staff.push({ id: Date.now(), name, role, color: colors[staff.length % colors.length], commissionRate: rate / 100 });
+        showToast(`已添加员工：${name}（${role}）`);
+    }
     Store.set('staff', staff);
     closeModal('perfStaffModal');
-    showToast(`已添加员工：${name}（${role}）`);
-    // 统一数据源，重新渲染当前页即从 localStorage 读取最新 staff，其它页面进入时也会同步
+    renderStaffPerformance(document.getElementById('contentArea'));
+};
+
+// 员工业绩页：行内修改员工姓名/职位（改名时同步预约记录）
+window.editPerfStaffField = function(staffId, field, value) {
+    let staff = Store.get('staff', []);
+    const idx = staff.findIndex(s => s.id === staffId);
+    if (idx < 0) return;
+    let val = String(value || '').trim();
+    if (field === 'name') {
+        if (!val) { renderStaffPerformance(document.getElementById('contentArea')); return; }
+        if (staff.some(s => s.name === val && s.id !== staffId)) { showToast('该员工姓名已存在'); renderStaffPerformance(document.getElementById('contentArea')); return; }
+        const oldName = staff[idx].name;
+        if (oldName !== val) {
+            let apps = Store.get('appointments', []);
+            apps.forEach(a => { if (a.staff === oldName) a.staff = val; });
+            Store.set('appointments', apps);
+        }
+    }
+    if (field === 'role' && !val) val = '美甲师';
+    staff[idx][field] = val;
+    Store.set('staff', staff);
+    showToast('已保存');
+    renderStaffPerformance(document.getElementById('contentArea'));
+};
+
+// 员工业绩页：删除员工（保留其名下预约订单，仅移除员工档案；业绩归属将不再计入）
+window.deletePerfStaff = function(staffId) {
+    const staff = Store.get('staff', []);
+    const s = staff.find(x => x.id === staffId);
+    if (!s) return;
+    const apps = Store.get('appointments', []);
+    const related = apps.filter(a => a.staff === s.name).length;
+    const msg = related > 0
+        ? `确定删除员工「${s.name}」吗？\n\n该员工名下有 ${related} 条预约/营收记录，删除后这些记录仍保留，但不再计入任何员工业绩。`
+        : `确定删除员工「${s.name}」吗？`;
+    if (!confirm(msg)) return;
+    const next = staff.filter(x => x.id !== staffId);
+    Store.set('staff', next);
+    showToast(`已删除员工：${s.name}`);
     renderStaffPerformance(document.getElementById('contentArea'));
 };
 
@@ -3694,7 +3782,7 @@ window.exportPerfCSV = function() {
     const memberApps = apps.filter(isMemberDone);
     const deductApps = apps.filter(isDeductDone);
     if (staff.length === 0) { showToast('暂无员工数据'); return; }
-    const type = window._perfTab === 'month' ? '本月' : window._perfTab === 'year' ? '本年' : `${window._perfCustomStart}至${window._perfCustomEnd}`;
+    const type = window._perfTab === 'all' ? '全部' : window._perfTab === 'month' ? '本月' : window._perfTab === 'year' ? '本年' : `${window._perfCustomStart}至${window._perfCustomEnd}`;
     const rows = staff.map(s => {
         const myCash = cashApps.filter(a => a.staff === s.name);
         const revenue = myCash.reduce((sum, a) => sum + a.amount, 0);
@@ -3744,6 +3832,13 @@ function renderDataManager(container) {
                     <button class="btn btn-primary" onclick="document.getElementById('restoreFileInput').click()"><i class="fas fa-upload"></i> 选择备份文件恢复</button>
                 </div>
             </div>
+            <div class="card" style="margin-bottom:20px;border-left:4px solid var(--success)">
+                <div class="card-header"><h3><i class="fas fa-history"></i> 自动备份回滚</h3></div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;line-height:1.7">工作台每天首次打开时会自动保存一份数据快照。<b>如果误删或数据异常</b>，可一键回滚到最近一次的自动备份。<span id="autoBackupInfo" style="color:var(--success)"></span></p>
+                    <button class="btn btn-secondary" onclick="window.restoreAutoBackup()"><i class="fas fa-undo"></i> 从自动备份恢复</button>
+                </div>
+            </div>
             <div class="card">
                 <div class="card-header"><h3><i class="fas fa-database"></i> 当前数据概览</h3></div>
                 <div class="card-body">
@@ -3760,6 +3855,7 @@ function renderDataManager(container) {
                 </div>
             </div>
         </div>`;
+    updateAutoBackupInfo();
 }
 
 window.backupData = function() {
@@ -3777,6 +3873,29 @@ window.backupData = function() {
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 200);
     showToast('备份文件已导出');
+};
+
+// 显示最近自动备份时间
+function updateAutoBackupInfo() {
+    const el = document.getElementById('autoBackupInfo');
+    if (!el) return;
+    const b = Store.get('autoBackup', null);
+    if (b && b._backupTime) {
+        el.textContent = ` 最近备份：${new Date(b._backupTime).toLocaleString('zh-CN')}`;
+    } else {
+        el.textContent = ' 暂无自动备份记录';
+    }
+}
+// 从每日自动备份回滚
+window.restoreAutoBackup = function() {
+    const backup = Store.get('autoBackup', null);
+    if (!backup || !backup._app) { showToast('暂无可用的自动备份'); return; }
+    if (!confirm('将回滚到最近一次自动备份（' + (backup._backupTime ? new Date(backup._backupTime).toLocaleString('zh-CN') : '未知时间') + '），当前更新会丢失，确定继续吗？')) return;
+    Object.keys(backup).forEach(key => {
+        if (key.startsWith('jinli_')) localStorage.setItem(key, JSON.stringify(backup[key]));
+    });
+    showToast('已从自动备份恢复！');
+    setTimeout(() => { navigateTo('dashboard'); }, 800);
 };
 
 window.restoreData = function(event) {
