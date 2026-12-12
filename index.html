@@ -1629,12 +1629,18 @@ function statusTextToValue(txt) {
 
 // ==================== 营收口径 ====================
 // 某些项目属于"非现金新增营收"（如扣卡：从会员预存余额中扣减），其已完成订单不计入总营收/业绩/客单价。
-// 只需在下方数组中增加项目名，即可让该项目金额自动退出各项营收汇总，但预约数/完成数仍照常统计。
+// 只需在下方数组中增加项目名关键词，即可让该项目金额自动退出各项营收汇总，但预约数/完成数仍照常统计。
 const REV_EXCLUDED_PROJECTS = ['扣卡'];
+
+// 项目名是否命中排除关键词（按"包含"匹配，兼容"会员扣卡""扣卡消费"等变体，防止漏判导致重复计提）
+function isExcludedProject(project) {
+    if (typeof project !== 'string') return false;
+    return REV_EXCLUDED_PROJECTS.some(p => project.indexOf(p) >= 0);
+}
 
 // 是否为"计入营收的已完成订单"：状态已完成且项目不在排除清单
 function isPaidDone(a) {
-    return a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) < 0;
+    return a && a.status === 'done' && !isExcludedProject(a.project);
 }
 // 计算某批预约中"应计入营收"的已完成订单金额之和
 function paidRevenue(apps) {
@@ -1646,24 +1652,29 @@ function paidDoneCount(apps) {
 }
 // 某批预约中"不计入营收"的已完成订单金额合计(供参考/提示)
 function excludedRevenue(apps) {
-    return apps.reduce((s, a) => (a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) >= 0) ? s + (Number(a.amount) || 0) : s, 0);
+    return apps.reduce((s, a) => (a && a.status === 'done' && isExcludedProject(a.project)) ? s + (Number(a.amount) || 0) : s, 0);
 }
 
 // 判断是否"扣卡类已完成订单"（用于员工业绩中的扣卡提成独立计算）
 function isDeductDone(a) {
-    return a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) >= 0;
+    return a && a.status === 'done' && isExcludedProject(a.project);
 }
 
 // 会员充值项目名，及其固定提成比例（10%，不随员工个人比例变化）
 const MEMBER_PROJECT_NAME = '会员';
 const MEMBER_RECHARGE_RATE = 0.1;
-// 判断是否"会员充值已完成订单"
+// 项目名是否属于会员充值（按"包含"匹配，兼容"会员充值"等变体）
+function isMemberProject(project) {
+    return typeof project === 'string' && project.indexOf(MEMBER_PROJECT_NAME) >= 0;
+}
+// 判断是否"会员充值已完成订单"（排除扣卡类，确保与扣卡提成不重叠）
 function isMemberDone(a) {
-    return a && a.status === 'done' && a.project === MEMBER_PROJECT_NAME;
+    return a && a.status === 'done' && isMemberProject(a.project) && !isExcludedProject(a.project);
 }
 // 判断是否"普通现金已完成订单"（既非扣卡、也非会员充值，按员工个人比例计提）
+// 关键：现金营收严格排除扣卡，扣卡金额只在"扣卡提成"里计提一次，绝不与现金提成重复
 function isCashDone(a) {
-    return a && a.status === 'done' && a.project !== MEMBER_PROJECT_NAME && REV_EXCLUDED_PROJECTS.indexOf(a.project) < 0;
+    return a && a.status === 'done' && !isMemberProject(a.project) && !isExcludedProject(a.project);
 }
 
 function showToast(message) {
@@ -3575,15 +3586,23 @@ function renderStaffPerformance(container) {
         totalDeductCommission += deductCommission;
         return { ...s, count: myCash.length, revenue, memberAmount, memberCount: myMember.length, memberCommission, deductAmount, deductCount: myDeduct.length, rate, commission, deductCommission, totalCommission: commission + memberCommission + deductCommission };
     });
+    // 防重复自检：三类订单金额之和应等于全部已完成订单金额（互斥且无遗漏）
+    const allDoneAmount = apps.filter(a => a.status === 'done').reduce((s, a) => s + (Number(a.amount) || 0), 0);
+    const partitionSum = totalRevenue + totalMemberAmount + totalDeductAmount;
+    const partitionOK = Math.abs(partitionSum - allDoneAmount) < 1;
 
     container.innerHTML = `
         <div class="fade-in">
             <div class="stats-grid">
-                <div class="stat-card"><div class="stat-label">现金营收</div><div class="stat-value">¥${totalRevenue}</div><div class="stat-sub">${cashApps.length} 个普通现金订单</div></div>
+                <div class="stat-card"><div class="stat-label">现金营收</div><div class="stat-value">¥${totalRevenue}</div><div class="stat-sub">${cashApps.length} 单 · 已剔除扣卡/会员</div></div>
                 <div class="stat-card"><div class="stat-label">会员充值</div><div class="stat-value" style="color:var(--success)">¥${totalMemberAmount}</div><div class="stat-sub">${memberApps.length} 个充值订单</div></div>
                 <div class="stat-card"><div class="stat-label">扣卡金额</div><div class="stat-value" style="color:var(--warning)">¥${totalDeductAmount}</div><div class="stat-sub">${deductApps.length} 个扣卡订单</div></div>
                 <div class="stat-card"><div class="stat-label">会员充值提成</div><div class="stat-value" style="color:var(--success)">¥${totalMemberCommission}</div><div class="stat-sub">固定 10% 计提</div></div>
                 <div class="stat-card"><div class="stat-label">总提成</div><div class="stat-value">¥${totalCommission + totalMemberCommission + totalDeductCommission}</div><div class="stat-sub">${staff.length} 位员工（现金 ¥${totalCommission} + 充值 ¥${totalMemberCommission} + 扣卡 ¥${totalDeductCommission}）</div></div>
+            </div>
+            <div style="padding:11px 14px;margin:0 0 18px;background:${partitionOK ? '#E8F5E9' : '#FFF3E0'};border:1px solid ${partitionOK ? '#C8E6C9' : '#FFE0B2'};border-radius:10px;font-size:12.5px;color:${partitionOK ? '#2E7D32' : '#8A6D1F'};line-height:1.7">
+                ${partitionOK ? '✓' : '!'} <b>防重复校验：现金 / 会员充值 / 扣卡三类口径完全独立、互不重叠。</b>现金营收已剔除扣卡（¥${totalDeductAmount}）与会员充值（¥${totalMemberAmount}），扣卡金额只在「扣卡提成」中计提一次，不会重复计入总提成。
+                ${partitionOK ? `三类金额合计 ¥${partitionSum} = 已完成订单总额 ¥${allDoneAmount}，核对无误。` : `注意：三类金额合计 ¥${partitionSum} 与已完成订单总额 ¥${allDoneAmount} 不一致，请检查数据。`}
             </div>
             <div class="card" style="margin-bottom:20px">
                 <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>业绩统计</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-secondary" onclick="window.openPerfStaffModal()"><i class="fas fa-user-plus"></i> 添加员工</button><button class="btn btn-sm btn-primary" onclick="window.exportPerfCSV()"><i class="fas fa-download"></i> 导出报表</button></div></div>
@@ -3608,8 +3627,10 @@ function renderStaffPerformance(container) {
                 <div class="card-header"><h3>提成说明</h3></div>
                 <div class="card-body" style="font-size:13px;color:var(--text-secondary);line-height:1.8">
                     · 业绩统计来自「数据分析」中已标记为 <b>已完成</b> 的订单，按订单上的「人员」归属计算<br>
-                    · 现金订单按员工提成比例计提；项目为「扣卡」的订单按同比例单独计提<br>
-                    · 项目为「会员」的充值订单<b>固定按 10% 计提</b>，不随员工个人比例变化<br>
+                    · <b>现金营收已剔除扣卡和会员充值</b>，只含普通现金订单，按员工提成比例计提<br>
+                    · 项目为「扣卡」的订单金额<b>只在「扣卡提成」里计提一次</b>（按员工比例），不会重复计入现金营收<br>
+                    · 项目为「会员」的充值订单<b>固定按 10% 计提</b>，不随员工个人比例变化，也不计入现金营收<br>
+                    · 三类订单互不重叠：一笔订单只会归入现金 / 会员充值 / 扣卡中的一类<br>
                     · <b>员工姓名/职位/提成比例可直接在表格中修改</b>，行末 ✎ 可编辑、× 可删除，修改后立即保存到所有页面<br>
                     · 修改员工姓名时，其名下所有预约记录会自动同步新名字，业绩不丢失<br>
                     · 总提成 = 现金提成 + 会员充值提成 + 扣卡提成
@@ -3620,7 +3641,7 @@ function renderStaffPerformance(container) {
 
 function renderPerfTable(perfData) {
     if (perfData.length === 0) return '<div class="empty-state"><p>暂无员工，请点击右上角「+ 添加员工」</p></div>';
-    return `<div class="table-wrapper"><table class="data-table" style="min-width:1120px"><thead><tr><th>员工</th><th>角色</th><th>现金单数</th><th>现金营收</th><th>会员充值</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>会员提成(10%)</th><th>扣卡提成</th><th>总提成</th><th>操作</th></tr></thead><tbody>${perfData.map(p => `<tr>
+    return `<div class="table-wrapper"><table class="data-table" style="min-width:1120px"><thead><tr><th>员工</th><th>角色</th><th>现金单数</th><th title="已剔除扣卡与会员充值">现金营收</th><th>会员充值</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>会员提成(10%)</th><th>扣卡提成</th><th>总提成</th><th>操作</th></tr></thead><tbody>${perfData.map(p => `<tr>
         <td><input type="text" class="inline-input" style="width:80px" value="${p.name}" onchange="window.editPerfStaffField(${p.id},'name',this.value)"></td>
         <td><input type="text" class="inline-input" style="width:90px" value="${p.role || ''}" onchange="window.editPerfStaffField(${p.id},'role',this.value)"></td>
         <td>${p.count}<span style="color:var(--text-light);font-size:11px"> ·充${p.memberCount} ·扣${p.deductCount}</span></td>
