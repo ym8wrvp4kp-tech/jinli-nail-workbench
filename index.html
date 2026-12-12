@@ -1640,6 +1640,18 @@ function isDeductDone(a) {
     return a && a.status === 'done' && REV_EXCLUDED_PROJECTS.indexOf(a.project) >= 0;
 }
 
+// 会员充值项目名，及其固定提成比例（10%，不随员工个人比例变化）
+const MEMBER_PROJECT_NAME = '会员';
+const MEMBER_RECHARGE_RATE = 0.1;
+// 判断是否"会员充值已完成订单"
+function isMemberDone(a) {
+    return a && a.status === 'done' && a.project === MEMBER_PROJECT_NAME;
+}
+// 判断是否"普通现金已完成订单"（既非扣卡、也非会员充值，按员工个人比例计提）
+function isCashDone(a) {
+    return a && a.status === 'done' && a.project !== MEMBER_PROJECT_NAME && REV_EXCLUDED_PROJECTS.indexOf(a.project) < 0;
+}
+
 function showToast(message) {
     const toast = document.getElementById('toast');
     toast.textContent = message;
@@ -3517,35 +3529,43 @@ function renderStaffPerformance(container) {
     const staff = Store.get('staff', []);
     const appointments = Store.get('appointments', []);
     const apps = filterAppsForPerf(appointments);
-    const doneApps = apps.filter(isPaidDone);
+    const cashApps = apps.filter(isCashDone);
+    const memberApps = apps.filter(isMemberDone);
     const deductApps = apps.filter(isDeductDone);
-    const totalRevenue = doneApps.reduce((s, a) => s + a.amount, 0);
+    const totalRevenue = cashApps.reduce((s, a) => s + a.amount, 0);
+    const totalMemberAmount = memberApps.reduce((s, a) => s + a.amount, 0);
     const totalDeductAmount = deductApps.reduce((s, a) => s + a.amount, 0);
     let totalCommission = 0;
+    let totalMemberCommission = 0;
     let totalDeductCommission = 0;
     const perfData = staff.map(s => {
-        const myApps = doneApps.filter(a => a.staff === s.name);
-        const revenue = myApps.reduce((sum, a) => sum + a.amount, 0);
-        const myDeductApps = deductApps.filter(a => a.staff === s.name);
-        const deductAmount = myDeductApps.reduce((sum, a) => sum + a.amount, 0);
+        const myCash = cashApps.filter(a => a.staff === s.name);
+        const revenue = myCash.reduce((sum, a) => sum + a.amount, 0);
+        const myMember = memberApps.filter(a => a.staff === s.name);
+        const memberAmount = myMember.reduce((sum, a) => sum + a.amount, 0);
+        const myDeduct = deductApps.filter(a => a.staff === s.name);
+        const deductAmount = myDeduct.reduce((sum, a) => sum + a.amount, 0);
         const rate = s.commissionRate != null ? s.commissionRate : 0.3;
         const commission = Math.round(revenue * rate);
+        const memberCommission = Math.round(memberAmount * MEMBER_RECHARGE_RATE);
         const deductCommission = Math.round(deductAmount * rate);
         totalCommission += commission;
+        totalMemberCommission += memberCommission;
         totalDeductCommission += deductCommission;
-        return { ...s, count: myApps.length, revenue, deductAmount, deductCount: myDeductApps.length, rate, commission, deductCommission, totalCommission: commission + deductCommission };
+        return { ...s, count: myCash.length, revenue, memberAmount, memberCount: myMember.length, memberCommission, deductAmount, deductCount: myDeduct.length, rate, commission, deductCommission, totalCommission: commission + memberCommission + deductCommission };
     });
 
     container.innerHTML = `
         <div class="fade-in">
             <div class="stats-grid">
-                <div class="stat-card"><div class="stat-label">范围内总营收</div><div class="stat-value">¥${totalRevenue}</div><div class="stat-sub">${doneApps.length} 个已完成订单</div></div>
+                <div class="stat-card"><div class="stat-label">现金营收</div><div class="stat-value">¥${totalRevenue}</div><div class="stat-sub">${cashApps.length} 个普通现金订单</div></div>
+                <div class="stat-card"><div class="stat-label">会员充值</div><div class="stat-value" style="color:var(--success)">¥${totalMemberAmount}</div><div class="stat-sub">${memberApps.length} 个充值订单</div></div>
                 <div class="stat-card"><div class="stat-label">扣卡金额</div><div class="stat-value" style="color:var(--warning)">¥${totalDeductAmount}</div><div class="stat-sub">${deductApps.length} 个扣卡订单</div></div>
-                <div class="stat-card"><div class="stat-label">扣卡提成</div><div class="stat-value" style="color:var(--warning)">¥${totalDeductCommission}</div><div class="stat-sub">按同提成比例计提</div></div>
-                <div class="stat-card"><div class="stat-label">总提成</div><div class="stat-value">¥${totalCommission + totalDeductCommission}</div><div class="stat-sub">${staff.length} 位员工（现金 ¥${totalCommission} + 扣卡 ¥${totalDeductCommission}）</div></div>
+                <div class="stat-card"><div class="stat-label">会员充值提成</div><div class="stat-value" style="color:var(--success)">¥${totalMemberCommission}</div><div class="stat-sub">固定 10% 计提</div></div>
+                <div class="stat-card"><div class="stat-label">总提成</div><div class="stat-value">¥${totalCommission + totalMemberCommission + totalDeductCommission}</div><div class="stat-sub">${staff.length} 位员工（现金 ¥${totalCommission} + 充值 ¥${totalMemberCommission} + 扣卡 ¥${totalDeductCommission}）</div></div>
             </div>
             <div class="card" style="margin-bottom:20px">
-                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center"><h3>业绩统计</h3><button class="btn btn-sm btn-primary" onclick="window.exportPerfCSV()"><i class="fas fa-download"></i> 导出报表</button></div>
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>业绩统计</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-secondary" onclick="window.openPerfStaffModal()"><i class="fas fa-user-plus"></i> 添加员工</button><button class="btn btn-sm btn-primary" onclick="window.exportPerfCSV()"><i class="fas fa-download"></i> 导出报表</button></div></div>
                 <div class="card-body">
                     <div class="tab-group">
                         <button class="tab-btn ${window._perfTab === 'month' ? 'active' : ''}" onclick="window.switchPerfTab('month')">本月</button>
@@ -3566,24 +3586,27 @@ function renderStaffPerformance(container) {
                 <div class="card-header"><h3>提成说明</h3></div>
                 <div class="card-body" style="font-size:13px;color:var(--text-secondary);line-height:1.8">
                     · 业绩统计来自「数据分析」中已标记为 <b>已完成</b> 的订单，按订单上的「人员」归属计算<br>
-                    · 项目为「扣卡」的订单单独列为一列「扣卡金额/扣卡提成」，按同提成比例计提<br>
+                    · 现金订单按员工提成比例计提；项目为「扣卡」的订单按同比例单独计提<br>
+                    · 项目为「会员」的充值订单<b>固定按 10% 计提</b>，不随员工个人比例变化<br>
                     · 提成比例可直接在上方表格中修改，立即生效并自动保存<br>
-                    · 总提成 = 现金提成 + 扣卡提成
+                    · 总提成 = 现金提成 + 会员充值提成 + 扣卡提成
                 </div>
             </div>
         </div>`;
 }
 
 function renderPerfTable(perfData) {
-    if (perfData.length === 0) return '<div class="empty-state"><p>暂无员工，请先在排班管理中添加</p></div>';
-    return `<div class="table-wrapper"><table class="data-table" style="min-width:780px"><thead><tr><th>员工</th><th>角色</th><th>接单数</th><th>营收额</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>扣卡提成</th><th>总提成</th></tr></thead><tbody>${perfData.map(p => `<tr>
+    if (perfData.length === 0) return '<div class="empty-state"><p>暂无员工，请点击右上角「+ 添加员工」</p></div>';
+    return `<div class="table-wrapper"><table class="data-table" style="min-width:1020px"><thead><tr><th>员工</th><th>角色</th><th>现金单数</th><th>现金营收</th><th>会员充值</th><th>扣卡金额</th><th>提成比例</th><th>现金提成</th><th>会员提成(10%)</th><th>扣卡提成</th><th>总提成</th></tr></thead><tbody>${perfData.map(p => `<tr>
         <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${p.color || 'var(--primary)'};margin-right:6px"></span>${p.name}</td>
         <td>${p.role || '-'}</td>
-        <td>${p.count}<span style="color:var(--text-light);font-size:11px"> +${p.deductCount}扣</span></td>
+        <td>${p.count}<span style="color:var(--text-light);font-size:11px"> ·充${p.memberCount} ·扣${p.deductCount}</span></td>
         <td style="font-weight:600">¥${p.revenue}</td>
+        <td style="font-weight:600;color:var(--success)">¥${p.memberAmount}</td>
         <td style="font-weight:600;color:var(--warning)">¥${p.deductAmount}</td>
         <td><input type="number" class="inline-input" style="width:70px" value="${Math.round(p.rate * 100)}" min="0" max="100" onchange="window.setCommissionRate(${p.id}, this.value)">%</td>
         <td style="font-weight:600">¥${p.commission}</td>
+        <td style="font-weight:600;color:var(--success)">¥${p.memberCommission}</td>
         <td style="font-weight:600;color:var(--warning)">¥${p.deductCommission}</td>
         <td style="color:var(--primary-dark);font-weight:600">¥${p.totalCommission}</td>
     </tr>`).join('')}</tbody></table></div>`;
@@ -3626,32 +3649,76 @@ window.setCommissionRate = function(staffId, percentVal) {
     }
 };
 
+// 在员工业绩页添加员工（数据与排班管理共用 Store staff，保存后所有页面同步）
+window.openPerfStaffModal = function() {
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'perfStaffModal';
+    modal.innerHTML = `
+        <div class="modal-content" style="max-width:420px">
+            <div class="modal-header"><h3><i class="fas fa-user-plus"></i> 添加员工</h3><button class="close-btn" onclick="closeModal('perfStaffModal')">&times;</button></div>
+            <div class="modal-body">
+                <div class="form-group"><label>姓名 *</label><input type="text" id="psName" placeholder="输入员工姓名"></div>
+                <div class="form-group"><label>职位</label><select id="psRole"><option value="美甲师">美甲师</option><option value="美睫师">美睫师</option><option value="美甲美睫师">美甲美睫师</option><option value="店长">店长</option></select></div>
+                <div class="form-group"><label>提成比例 (%) · 会员充值固定10%不受此项影响</label><input type="number" id="psRate" value="30" min="0" max="100"></div>
+            </div>
+            <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('perfStaffModal')">取消</button><button class="btn btn-primary" onclick="window.savePerfStaff()">保存</button></div>
+        </div>`;
+    document.body.appendChild(modal);
+    setTimeout(() => { const el = document.getElementById('psName'); if (el) el.focus(); }, 100);
+};
+
+window.savePerfStaff = function() {
+    const name = (document.getElementById('psName').value || '').trim();
+    const role = document.getElementById('psRole').value || '美甲师';
+    let rate = parseFloat(document.getElementById('psRate').value);
+    if (isNaN(rate) || rate < 0) rate = 0;
+    if (rate > 100) rate = 100;
+    if (!name) { showToast('请输入员工姓名'); return; }
+    let staff = Store.get('staff', []);
+    if (staff.some(s => s.name === name)) { showToast('该员工已存在'); return; }
+    const colors = ['#D4A5A5', '#A5B8C4', '#B8A088', '#A5C4A5', '#C4A5C4', '#A5C4C4'];
+    staff.push({ id: Date.now(), name, role, color: colors[staff.length % colors.length], commissionRate: rate / 100 });
+    Store.set('staff', staff);
+    closeModal('perfStaffModal');
+    showToast(`已添加员工：${name}（${role}）`);
+    // 统一数据源，重新渲染当前页即从 localStorage 读取最新 staff，其它页面进入时也会同步
+    renderStaffPerformance(document.getElementById('contentArea'));
+};
+
 window.exportPerfCSV = function() {
     const staff = Store.get('staff', []);
     const appointments = Store.get('appointments', []);
     const apps = filterAppsForPerf(appointments);
-    const paidApps = apps.filter(isPaidDone);
+    const cashApps = apps.filter(isCashDone);
+    const memberApps = apps.filter(isMemberDone);
     const deductApps = apps.filter(isDeductDone);
     if (staff.length === 0) { showToast('暂无员工数据'); return; }
     const type = window._perfTab === 'month' ? '本月' : window._perfTab === 'year' ? '本年' : `${window._perfCustomStart}至${window._perfCustomEnd}`;
     const rows = staff.map(s => {
-        const myApps = paidApps.filter(a => a.staff === s.name);
-        const revenue = myApps.reduce((sum, a) => sum + a.amount, 0);
-        const myDeductApps = deductApps.filter(a => a.staff === s.name);
-        const deductAmount = myDeductApps.reduce((sum, a) => sum + a.amount, 0);
+        const myCash = cashApps.filter(a => a.staff === s.name);
+        const revenue = myCash.reduce((sum, a) => sum + a.amount, 0);
+        const myMember = memberApps.filter(a => a.staff === s.name);
+        const memberAmount = myMember.reduce((sum, a) => sum + a.amount, 0);
+        const myDeduct = deductApps.filter(a => a.staff === s.name);
+        const deductAmount = myDeduct.reduce((sum, a) => sum + a.amount, 0);
         const rate = s.commissionRate != null ? s.commissionRate : 0.3;
         const commission = Math.round(revenue * rate);
+        const memberCommission = Math.round(memberAmount * MEMBER_RECHARGE_RATE);
         const deductCommission = Math.round(deductAmount * rate);
-        return [s.name, s.role || '-', myApps.length, revenue, myDeductApps.length, deductAmount, Math.round(rate * 100) + '%', commission, deductCommission, commission + deductCommission];
+        return [s.name, s.role || '-', myCash.length, revenue, myMember.length, memberAmount, myDeduct.length, deductAmount, Math.round(rate * 100) + '%', commission, memberCommission, deductCommission, commission + memberCommission + deductCommission];
     });
     const totalCount = rows.reduce((s, r) => s + r[2], 0);
     const totalRev = rows.reduce((s, r) => s + r[3], 0);
-    const totalDeductCount = rows.reduce((s, r) => s + r[4], 0);
-    const totalDeductAmount = rows.reduce((s, r) => s + r[5], 0);
-    const totalCom = rows.reduce((s, r) => s + r[7], 0);
-    const totalDeductCom = rows.reduce((s, r) => s + r[8], 0);
-    rows.push(['合计', '', totalCount, totalRev, totalDeductCount, totalDeductAmount, '', totalCom, totalDeductCom, totalCom + totalDeductCom]);
-    window.exportCSV(`员工业绩提成_${type}.csv`, ['员工', '角色', '现金接单数', '现金营收额(¥)', '扣卡单数', '扣卡金额(¥)', '提成比例', '现金提成(¥)', '扣卡提成(¥)', '总提成(¥)'], rows);
+    const totalMemberCount = rows.reduce((s, r) => s + r[4], 0);
+    const totalMemberAmount = rows.reduce((s, r) => s + r[5], 0);
+    const totalDeductCount = rows.reduce((s, r) => s + r[6], 0);
+    const totalDeductAmount = rows.reduce((s, r) => s + r[7], 0);
+    const totalCom = rows.reduce((s, r) => s + r[9], 0);
+    const totalMemberCom = rows.reduce((s, r) => s + r[10], 0);
+    const totalDeductCom = rows.reduce((s, r) => s + r[11], 0);
+    rows.push(['合计', '', totalCount, totalRev, totalMemberCount, totalMemberAmount, totalDeductCount, totalDeductAmount, '', totalCom, totalMemberCom, totalDeductCom, totalCom + totalMemberCom + totalDeductCom]);
+    window.exportCSV(`员工业绩提成_${type}.csv`, ['员工', '角色', '现金单数', '现金营收(¥)', '会员充值单数', '会员充值金额(¥)', '扣卡单数', '扣卡金额(¥)', '提成比例', '现金提成(¥)', '会员充值提成10%(¥)', '扣卡提成(¥)', '总提成(¥)'], rows);
 };
 
 // ==================== 数据备份与恢复 ====================
