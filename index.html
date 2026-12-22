@@ -1490,7 +1490,7 @@ const Store = {
 // ============================================
 const CloudSync = {
     // —— 配置（由部署时注入）——
-    URL: 'https://qhqshkxkdwswciwgebls.supabase.co',
+    URL: 'https://qhqhshkxkdswciwgebls.supabase.co',
     KEY: 'sb_publishable_YayCuQxlVD1-SkNbrK1NEQ_wsPr_NpT',
     TABLE: 'jinli_data',
     ROW_ID: 'main',
@@ -1612,7 +1612,7 @@ const CloudSync = {
         try {
             res = await fetch(url, {
                 method: 'POST',
-                headers: { ...this.headers(), 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+                headers: { ...this.headers(), 'Content-Type': 'application/json', 'Prefer': 'resolution=merge-duplicates,return=minimal' },
                 body: JSON.stringify([{ id: this.ROW_ID, payload: encryptedPayload, updated_at: updatedAt }])
             });
         } catch (e) {
@@ -1629,9 +1629,9 @@ const CloudSync = {
         this.pushTimer = setTimeout(() => { this.pushNow().catch(() => {}); }, 1500);
     },
 
-    // 立即把本地数据加密后上传
-    async pushNow() {
-        if (!this.enabled || this.syncing) return;
+    // 立即把本地数据加密后上传（force=true 时允许在 startSync 内部调用，跳过 syncing 守卫）
+    async pushNow(force) {
+        if (!this.enabled || (this.syncing && !force)) return;
         const pass = sessionStorage.getItem('jinli_cloudPass');
         if (!pass) return;
         this.syncing = true;
@@ -1687,11 +1687,11 @@ const CloudSync = {
                     return true; // 通知调用方数据已更新，需重渲染
                 }
                 // 本地更新或相等：把本地推上去
-                await this.pushNow();
+                await this.pushNow(true);
                 return false;
             } else {
                 // 云端为空：首次上传本地数据
-                await this.pushNow();
+                await this.pushNow(true);
                 return false;
             }
         } catch (e) {
