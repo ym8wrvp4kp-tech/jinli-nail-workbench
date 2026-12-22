@@ -1508,7 +1508,9 @@ const CloudSync = {
     // 排除这些"非业务"键，不参与同步（同步密码哈希、同步元数据、自动备份、版本标记）
     EXCLUDE: ['jinli_cloudPassHash', 'jinli_cloudMeta', 'jinli_autoBackup', 'jinli_autoBackupDay', 'jinli_data_version'],
     isDataKey(key) {
-        return key.startsWith('jinli_') && !this.EXCLUDE.includes(key);
+        // Store.set 传入的是不带前缀的 key（如 members），packLocal 里是带前缀的（jinli_members）
+        const full = key.startsWith('jinli_') ? key : ('jinli_' + key);
+        return full.startsWith('jinli_') && !this.EXCLUDE.includes(full);
     },
 
     // —— 密码派生密钥（PBKDF2 + AES-GCM）——
@@ -1706,6 +1708,57 @@ const CloudSync = {
     updateBadge(text) {
         const el = document.getElementById('cloudSyncBadge');
         if (el) el.textContent = text;
+    },
+
+    // —— 静默拉取：只下载云端更新，不上传（用于自动轮询）——
+    async pollRemote() {
+        if (!this.enabled || !this.ready || this.syncing || this.dirty) return false;
+        const pass = sessionStorage.getItem('jinli_cloudPass');
+        if (!pass) return false;
+        try {
+            const remote = await this.pull();
+            if (remote && remote.payload && remote.payload._enc) {
+                let remoteData;
+                try {
+                    remoteData = await this.decryptJSON(remote.payload, pass);
+                } catch (e) {
+                    return false; // 密码不符，静默跳过
+                }
+                const remoteTime = Number(remote.updated_at) || 0;
+                const localTime = Number((this.getMeta().lastPushAt) || 0);
+                if (remoteTime > localTime) {
+                    // 云端有更新 → 应用到本地
+                    this.applyRemote(remoteData);
+                    const meta = this.getMeta();
+                    meta.lastPullAt = remoteTime;
+                    meta.lastPushAt = remoteTime;
+                    this.setMeta(meta);
+                    return true; // 需要重渲染
+                }
+            }
+        } catch (e) {
+            // 轮询失败静默处理，不影响使用
+        }
+        return false;
+    },
+
+    // —— 启动自动轮询：每 8 秒检查一次云端更新 ——
+    pollTimer: null,
+    startPolling() {
+        if (this.pollTimer) clearInterval(this.pollTimer);
+        this.pollTimer = setInterval(async () => {
+            if (!this.enabled || !this.ready) return;
+            // 页面在后台时跳过，避免无谓请求
+            if (document.hidden) return;
+            const changed = await this.pollRemote();
+            if (changed && typeof renderPage === 'function') {
+                renderPage(currentPage);
+                showToast('已自动同步最新数据');
+            }
+        }, 8000);
+    },
+    stopPolling() {
+        if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     }
 };
 
@@ -1799,6 +1852,7 @@ async function unlockCloudSync() {
     } else {
         showToast('云同步已启用');
     }
+    CloudSync.startPolling(); // 启动自动轮询
 }
 
 // 连接诊断：逐项测试并把结果直接显示在弹窗里，便于排查
@@ -1909,6 +1963,15 @@ function initCloudSync() {
         CloudSync.ready = true;
         CloudSync.startSync().then(changed => {
             if (changed && typeof renderPage === 'function') renderPage(currentPage);
+        });
+        CloudSync.startPolling(); // 启动自动轮询
+        // 页面从后台切回前台时，立即检查一次云端更新
+        document.addEventListener('visibilitychange', function() {
+            if (!document.hidden && CloudSync.enabled && CloudSync.ready) {
+                CloudSync.pollRemote().then(changed => {
+                    if (changed && typeof renderPage === 'function') renderPage(currentPage);
+                });
+            }
         });
     } else {
         CloudSync.updateBadge('未解锁');
