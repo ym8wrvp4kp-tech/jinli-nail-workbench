@@ -257,6 +257,28 @@
             color: var(--text-secondary);
         }
 
+        .cloud-sync-badge {
+            margin-left: 12px;
+            padding: 5px 12px;
+            border-radius: 20px;
+            border: 1px solid var(--border);
+            background: var(--primary-bg);
+            color: var(--text-secondary);
+            font-size: 12px;
+            cursor: pointer;
+            white-space: nowrap;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s;
+        }
+        .cloud-sync-badge::before {
+            content: '';
+            width: 7px; height: 7px; border-radius: 50%;
+            background: currentColor;
+        }
+        .cloud-sync-badge:hover { filter: brightness(0.96); }
+
         .header-actions {
             display: flex;
             gap: 8px;
@@ -1421,6 +1443,7 @@
                 <div class="header-right" id="headerRight">
                     <span id="currentDate"></span>
                 </div>
+                <button class="cloud-sync-badge" id="cloudSyncBadge" onclick="openCloudSyncModal()" title="云同步设置">离线</button>
             </header>
 
             <div class="content-area" id="contentArea">
@@ -1444,9 +1467,353 @@ const Store = {
             return data ? JSON.parse(data) : defaultValue;
         } catch (e) { return defaultValue; }
     },
-    set(key, value) { localStorage.setItem(`jinli_${key}`, JSON.stringify(value)); },
-    remove(key) { localStorage.removeItem(`jinli_${key}`); }
+    set(key, value) {
+        localStorage.setItem(`jinli_${key}`, JSON.stringify(value));
+        // 云同步：任何业务数据写入后，标记"本地有改动"并排队上传（初始化阶段由 CloudSync.ready 控制）
+        if (typeof CloudSync !== 'undefined' && CloudSync.ready && CloudSync.isDataKey(key)) {
+            CloudSync.markDirty();
+        }
+    },
+    remove(key) {
+        localStorage.removeItem(`jinli_${key}`);
+        if (typeof CloudSync !== 'undefined' && CloudSync.ready && CloudSync.isDataKey(key)) {
+            CloudSync.markDirty();
+        }
+    }
 };
+
+// ============================================
+// 云同步模块（Supabase）
+// 所有 jinli_ 业务数据打包为一份 JSON，上传到云端单行记录
+// 采用"最后修改时间"决定谁覆盖谁，避免多设备互相覆盖
+// 密码加密：用户设置的同步密码派生密钥，云端存密文，无密码无法解读
+// ============================================
+const CloudSync = {
+    // —— 配置（由部署时注入）——
+    URL: 'https://qhqshkxkdwswciwgebls.supabase.co',
+    KEY: 'sb_publishable_YayCuQxlVD1-SkNbrK1NEQ_wsPr_NpT',
+    TABLE: 'jinli_data',
+    ROW_ID: 'main',
+    PASS_HASH_KEY: 'jinli_cloudPassHash',   // 密码校验哈希
+    PASS_KEY: 'jinli_cloudPass',            // 记住本机密码（混淆存储，添加主屏后免重复输入）
+    META_KEY: 'jinli_cloudMeta',            // 同步元数据：lastPushAt / lastPullAt
+
+    ready: false,        // 初始化完成后才允许上传，避免默认数据污染
+    enabled: false,      // 是否已配置云同步
+    syncing: false,
+    pushTimer: null,
+    dirty: false,
+
+    // 排除这些"非业务"键，不参与同步（同步密码哈希、同步元数据、自动备份、版本标记）
+    EXCLUDE: ['jinli_cloudPassHash', 'jinli_cloudMeta', 'jinli_autoBackup', 'jinli_autoBackupDay', 'jinli_data_version'],
+    isDataKey(key) {
+        return key.startsWith('jinli_') && !this.EXCLUDE.includes(key);
+    },
+
+    // —— 密码派生密钥（PBKDF2 + AES-GCM）——
+    async deriveKey(pass) {
+        const enc = new TextEncoder();
+        const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+        return await crypto.subtle.deriveKey(
+            { name: 'PBKDF2', salt: enc.encode('jinli-nail-cloud-v1'), iterations: 120000, hash: 'SHA-256' },
+            base,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt', 'decrypt']
+        );
+    },
+    async encryptJSON(obj, pass) {
+        const key = await this.deriveKey(pass);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const data = new TextEncoder().encode(JSON.stringify(obj));
+        const buf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+        return {
+            _enc: true,
+            iv: Array.from(iv).map(b => b.toString(16).padStart(2, '0')).join(''),
+            data: Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('')
+        };
+    },
+    async decryptJSON(env, pass) {
+        const key = await this.deriveKey(pass);
+        const iv = new Uint8Array(env.iv.match(/../g).map(h => parseInt(h, 16)));
+        const data = new Uint8Array(env.data.match(/../g).map(h => parseInt(h, 16)));
+        const buf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+        return JSON.parse(new TextDecoder().decode(buf));
+    },
+
+    // 简单密码校验哈希（SHA-256），用于验证本机/其它设备输入的密码是否正确
+    async passHash(pass) {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('jinli-check-' + pass));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    },
+
+    getLocalPassHash() { return localStorage.getItem(this.PASS_HASH_KEY) || ''; },
+
+    // 记住本机密码：本地做简单编码（避免明文），仅用于免重复输入
+    _encodePass(p) { return btoa(unescape(encodeURIComponent('jl:' + p))); },
+    _decodePass(s) {
+        try { const d = decodeURIComponent(escape(atob(s))); return d.startsWith('jl:') ? d.slice(3) : ''; }
+        catch (e) { return ''; }
+    },
+    saveLocalPass(p) { try { localStorage.setItem(this.PASS_KEY, this._encodePass(p)); } catch (e) {} },
+    loadLocalPass() { return this._decodePass(localStorage.getItem(this.PASS_KEY) || ''); },
+    hasLocalPass() { return !!localStorage.getItem(this.PASS_KEY); },
+
+    // —— 打包 / 应用本地数据 ——
+    packLocal() {
+        const payload = {};
+        Object.keys(localStorage).forEach(k => {
+            if (this.isDataKey(k)) {
+                try { payload[k] = JSON.parse(localStorage.getItem(k)); } catch (e) {}
+            }
+        });
+        return payload;
+    },
+    applyRemote(payload) {
+        Object.keys(payload).forEach(k => {
+            if (this.isDataKey(k)) localStorage.setItem(k, JSON.stringify(payload[k]));
+        });
+    },
+
+    getMeta() {
+        try { return JSON.parse(localStorage.getItem(this.META_KEY)) || {}; } catch (e) { return {}; }
+    },
+    setMeta(m) { localStorage.setItem(this.META_KEY, JSON.stringify(m)); },
+
+    headers() {
+        return {
+            'apikey': this.KEY,
+            'Authorization': 'Bearer ' + this.KEY,
+            'Content-Type': 'application/json'
+        };
+    },
+
+    // —— 拉取云端记录 ——
+    async pull() {
+        const url = `${this.URL}/rest/v1/${this.TABLE}?id=eq.${this.ROW_ID}&select=payload,updated_at`;
+        const res = await fetch(url, { headers: this.headers() });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const rows = await res.json();
+        return (rows && rows.length) ? rows[0] : null;
+    },
+
+    // —— 上传（upsert）——
+    async push(encryptedPayload, updatedAt) {
+        const url = `${this.URL}/rest/v1/${this.TABLE}`;
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { ...this.headers(), 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify([{ id: this.ROW_ID, payload: encryptedPayload, updated_at: updatedAt }])
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()));
+    },
+
+    // 标记本地有改动，防抖上传
+    markDirty() {
+        this.dirty = true;
+        this.updateBadge('待同步');
+        clearTimeout(this.pushTimer);
+        this.pushTimer = setTimeout(() => { this.pushNow().catch(() => {}); }, 1500);
+    },
+
+    // 立即把本地数据加密后上传
+    async pushNow() {
+        if (!this.enabled || this.syncing) return;
+        const pass = sessionStorage.getItem('jinli_cloudPass');
+        if (!pass) return;
+        this.syncing = true;
+        this.updateBadge('同步中…');
+        try {
+            const payload = this.packLocal();
+            const enc = await this.encryptJSON(payload, pass);
+            const now = Date.now();
+            await this.push(enc, now);
+            const meta = this.getMeta();
+            meta.lastPushAt = now;
+            this.setMeta(meta);
+            this.dirty = false;
+            this.updateBadge('已同步');
+        } catch (e) {
+            this.updateBadge('离线');
+            throw e;
+        } finally {
+            this.syncing = false;
+        }
+    },
+
+    // 启动时同步：拉云端 → 解密 → 按时间戳决定覆盖方向
+    async startSync() {
+        if (!this.enabled) return;
+        const pass = sessionStorage.getItem('jinli_cloudPass');
+        if (!pass) { this.updateBadge('未解锁'); return; }
+        this.syncing = true;
+        this.updateBadge('同步中…');
+        try {
+            const remote = await this.pull();
+            if (remote && remote.payload && remote.payload._enc) {
+                let remoteData;
+                try {
+                    remoteData = await this.decryptJSON(remote.payload, pass);
+                } catch (e) {
+                    // 密码错误：云端数据无法解密
+                    this.updateBadge('密码不符');
+                    this.syncing = false;
+                    return;
+                }
+                const remoteTime = Number(remote.updated_at) || 0;
+                const localTime = Number((this.getMeta().lastPushAt) || 0);
+                if (remoteTime > localTime) {
+                    // 云端更新：应用到本地
+                    this.applyRemote(remoteData);
+                    const meta = this.getMeta();
+                    meta.lastPullAt = remoteTime;
+                    meta.lastPushAt = remoteTime;
+                    this.setMeta(meta);
+                    this.updateBadge('已同步');
+                    return true; // 通知调用方数据已更新，需重渲染
+                }
+                // 本地更新或相等：把本地推上去
+                await this.pushNow();
+                return false;
+            } else {
+                // 云端为空：首次上传本地数据
+                await this.pushNow();
+                return false;
+            }
+        } catch (e) {
+            this.updateBadge('离线');
+            return false;
+        } finally {
+            this.syncing = false;
+        }
+    },
+
+    updateBadge(text) {
+        const el = document.getElementById('cloudSyncBadge');
+        if (el) el.textContent = text;
+    }
+};
+
+// ——— 云同步：解锁与设置弹窗 ———
+function openCloudSyncModal() {
+    const unlocked = !!sessionStorage.getItem('jinli_cloudPass');
+    const hasLocalHash = !!CloudSync.getLocalPassHash();
+    const rememberedPass = CloudSync.loadLocalPass();
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay active';
+    modal.id = 'cloudSyncModal';
+    modal.innerHTML = `
+        <div class="modal-content" style="max-width:440px">
+            <div class="modal-header"><h3>☁️ 云同步</h3><button class="close-btn" onclick="closeModal('cloudSyncModal')">&times;</button></div>
+            <div class="modal-body">
+                <p style="font-size:13px;color:var(--text-secondary);line-height:1.7;margin-bottom:16px">
+                    设置同步密码后，手机 / 平板 / 电脑打开同一个网址、输入相同密码，即可自动同步所有数据。数据经过加密上传，没有密码无法查看。
+                </p>
+                ${unlocked ? `
+                    <div style="background:var(--primary-bg);border-radius:10px;padding:14px;margin-bottom:14px;font-size:13px;line-height:1.8">
+                        <div>状态：<b>${document.getElementById('cloudSyncBadge')?.textContent || '已同步'}</b></div>
+                        <div>当前设备：<b>已解锁</b></div>
+                    </div>
+                    <button class="btn btn-primary" style="width:100%" onclick="CloudSync.pushNow().then(()=>showToast('已上传到云端')).catch(()=>showToast('上传失败，请检查网络'))">立即同步到云端</button>
+                    <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="manualPull()">从云端拉取最新数据</button>
+                    <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="lockCloudSync()">锁定（本机退出解锁）</button>
+                ` : `
+                    <div class="form-group">
+                        <label>同步密码 ${hasLocalHash ? '（本机曾用密码，请输入相同的）' : '（首次设置，请牢记，其它设备要用）'}</label>
+                        <input type="password" id="cloudPassInput" placeholder="输入同步密码" autocomplete="off" value="${rememberedPass ? rememberedPass.replace(/"/g,'&quot;') : ''}">
+                    </div>
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:12px 0;cursor:pointer">
+                        <input type="checkbox" id="cloudRemember" checked style="width:auto"> 记住本机密码（添加到主屏后免重复输入）
+                    </label>
+                    <button class="btn btn-primary" style="width:100%;margin-top:4px" onclick="unlockCloudSync()">${hasLocalHash ? '解锁并同步' : '启用云同步'}</button>
+                    <p style="font-size:12px;color:var(--text-muted);margin-top:12px;line-height:1.6">
+                        提示：密码经过加密保护你的数据，务必牢记。遗失将无法读取云端数据，可在"数据备份与恢复"中用本地备份补救。
+                    </p>
+                `}
+            </div>
+        </div>`;
+    document.body.appendChild(modal);
+}
+
+async function unlockCloudSync() {
+    const input = document.getElementById('cloudPassInput');
+    const pass = input ? input.value.trim() : '';
+    if (!pass) { showToast('请输入同步密码'); return; }
+    if (pass.length < 4) { showToast('密码至少 4 位'); return; }
+
+    const hash = await CloudSync.passHash(pass);
+    const localHash = CloudSync.getLocalPassHash();
+
+    if (localHash && localHash !== hash) {
+        showToast('密码不正确，请重试');
+        return;
+    }
+
+    // 校验通过：会话内保存密码，持久化哈希
+    sessionStorage.setItem('jinli_cloudPass', pass);
+    if (!localHash) localStorage.setItem(CloudSync.PASS_HASH_KEY, hash);
+    const remember = document.getElementById('cloudRemember');
+    if (!remember || remember.checked) {
+        CloudSync.saveLocalPass(pass); // 记住本机：主屏打开免重复输入
+    } else {
+        try { localStorage.removeItem(CloudSync.PASS_KEY); } catch (e) {}
+    }
+    CloudSync.enabled = true;
+    CloudSync.ready = true;
+
+    showToast('正在同步…');
+    const changed = await CloudSync.startSync();
+    closeModal('cloudSyncModal');
+    if (changed) {
+        // 云端数据较新，已覆盖本地 → 重渲染当前页
+        showToast('已拉取云端最新数据');
+        if (typeof renderPage === 'function') renderPage(currentPage);
+    } else {
+        showToast('云同步已启用');
+    }
+}
+
+function lockCloudSync() {
+    sessionStorage.removeItem('jinli_cloudPass');
+    // 同时清除"记住本机"密码，下次需重新输入
+    try { localStorage.removeItem(CloudSync.PASS_KEY); } catch (e) {}
+    CloudSync.updateBadge('未解锁');
+    closeModal('cloudSyncModal');
+    showToast('已锁定，数据仍安全保存在云端');
+}
+
+async function manualPull() {
+    const changed = await CloudSync.startSync();
+    if (changed) {
+        showToast('已更新为云端最新数据');
+        if (typeof renderPage === 'function') renderPage(currentPage);
+    } else {
+        showToast('已是最新数据');
+    }
+}
+
+// 启动时自动解锁：若本机曾设置密码，尝试从会话恢复；否则等待用户手动解锁
+function initCloudSync() {
+    if (!CloudSync.URL || CloudSync.URL.indexOf('__SUPABASE') === 0) {
+        CloudSync.updateBadge('未配置');
+        return;
+    }
+    CloudSync.enabled = true;
+    // 优先用会话密码；否则用"记住本机"的密码自动恢复（添加到主屏后免重复输入）
+    let pass = sessionStorage.getItem('jinli_cloudPass');
+    if (!pass) {
+        pass = CloudSync.loadLocalPass();
+        if (pass) sessionStorage.setItem('jinli_cloudPass', pass);
+    }
+    if (pass) {
+        CloudSync.ready = true;
+        CloudSync.startSync().then(changed => {
+            if (changed && typeof renderPage === 'function') renderPage(currentPage);
+        });
+    } else {
+        CloudSync.updateBadge('未解锁');
+    }
+}
 
 function initDefaultData() {
     // 版本标记：仅用于记录数据结构版本，绝不清除用户数据
@@ -3949,6 +4316,8 @@ window.restoreData = function(event) {
 // ==================== 初始化 ====================
 document.addEventListener('DOMContentLoaded', function() {
     initDefaultData();
+    // 云同步：加载配置并尝试自动解锁（密码在会话中则自动同步）
+    initCloudSync();
 
     // Mobile menu toggle
     document.getElementById('mobileMenuToggle').addEventListener('click', function() {
