@@ -1503,6 +1503,7 @@ const CloudSync = {
     syncing: false,
     pushTimer: null,
     dirty: false,
+    lastError: '',       // 最近一次同步错误详情（用于诊断）
 
     // 排除这些"非业务"键，不参与同步（同步密码哈希、同步元数据、自动备份、版本标记）
     EXCLUDE: ['jinli_cloudPassHash', 'jinli_cloudMeta', 'jinli_autoBackup', 'jinli_autoBackupDay', 'jinli_data_version'],
@@ -1591,8 +1592,13 @@ const CloudSync = {
     // —— 拉取云端记录 ——
     async pull() {
         const url = `${this.URL}/rest/v1/${this.TABLE}?id=eq.${this.ROW_ID}&select=payload,updated_at`;
-        const res = await fetch(url, { headers: this.headers() });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        let res;
+        try {
+            res = await fetch(url, { headers: this.headers() });
+        } catch (e) {
+            throw new Error('连接失败:' + (e && e.message ? e.message : e));
+        }
+        if (!res.ok) throw new Error('读取失败 HTTP ' + res.status + ':' + (await res.text()).slice(0, 120));
         const rows = await res.json();
         return (rows && rows.length) ? rows[0] : null;
     },
@@ -1600,12 +1606,17 @@ const CloudSync = {
     // —— 上传（upsert）——
     async push(encryptedPayload, updatedAt) {
         const url = `${this.URL}/rest/v1/${this.TABLE}`;
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { ...this.headers(), 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-            body: JSON.stringify([{ id: this.ROW_ID, payload: encryptedPayload, updated_at: updatedAt }])
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()));
+        let res;
+        try {
+            res = await fetch(url, {
+                method: 'POST',
+                headers: { ...this.headers(), 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+                body: JSON.stringify([{ id: this.ROW_ID, payload: encryptedPayload, updated_at: updatedAt }])
+            });
+        } catch (e) {
+            throw new Error('连接失败:' + (e && e.message ? e.message : e));
+        }
+        if (!res.ok) throw new Error('上传失败 HTTP ' + res.status + ':' + (await res.text()).slice(0, 120));
     },
 
     // 标记本地有改动，防抖上传
@@ -1634,6 +1645,7 @@ const CloudSync = {
             this.dirty = false;
             this.updateBadge('已同步');
         } catch (e) {
+            this.lastError = (e && e.message) ? e.message : String(e);
             this.updateBadge('离线');
             throw e;
         } finally {
@@ -1681,6 +1693,7 @@ const CloudSync = {
                 return false;
             }
         } catch (e) {
+            this.lastError = (e && e.message) ? e.message : String(e);
             this.updateBadge('离线');
             return false;
         } finally {
@@ -1713,9 +1726,12 @@ function openCloudSyncModal() {
                     <div style="background:var(--primary-bg);border-radius:10px;padding:14px;margin-bottom:14px;font-size:13px;line-height:1.8">
                         <div>状态：<b>${document.getElementById('cloudSyncBadge')?.textContent || '已同步'}</b></div>
                         <div>当前设备：<b>已解锁</b></div>
+                        ${CloudSync.lastError ? `<div style="margin-top:8px;color:#c0392b;font-size:12px;word-break:break-all">错误：${CloudSync.lastError.replace(/</g,'&lt;')}</div>` : ''}
                     </div>
-                    <button class="btn btn-primary" style="width:100%" onclick="CloudSync.pushNow().then(()=>showToast('已上传到云端')).catch(()=>showToast('上传失败，请检查网络'))">立即同步到云端</button>
+                    <button class="btn btn-primary" style="width:100%" onclick="CloudSync.pushNow().then(()=>showToast('已上传到云端')).catch(()=>showToast('上传失败，请看下方诊断'))">立即同步到云端</button>
                     <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="manualPull()">从云端拉取最新数据</button>
+                    <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="runCloudDiagnosis()">🔍 连接诊断（如同步失败请点这里）</button>
+                    <div id="diagResult" style="display:none;margin-top:10px;padding:12px;background:var(--secondary);border-radius:8px;font-size:11px;line-height:1.7;word-break:break-all"></div>
                     <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="lockCloudSync()">锁定（本机退出解锁）</button>
                 ` : `
                     <div class="form-group">
@@ -1771,6 +1787,37 @@ async function unlockCloudSync() {
     } else {
         showToast('云同步已启用');
     }
+}
+
+// 连接诊断：逐项测试并把结果直接显示在弹窗里，便于排查
+async function runCloudDiagnosis() {
+    const box = document.getElementById('diagResult');
+    if (!box) return;
+    box.style.display = 'block';
+    box.innerHTML = '诊断中，请稍候…';
+    const lines = [];
+    const pass = sessionStorage.getItem('jinli_cloudPass');
+    lines.push('① 本机密码：' + (pass ? '已解锁 ✓' : '未解锁 ✗'));
+    lines.push('② 服务地址：' + CloudSync.URL);
+
+    // 测试网络连通 + 读取（RLS 是否放行）
+    try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 12000);
+        const res = await fetch(`${CloudSync.URL}/rest/v1/${CloudSync.TABLE}?id=eq.${CloudSync.ROW_ID}&select=id`, {
+            headers: CloudSync.headers(), signal: ctrl.signal
+        });
+        clearTimeout(t);
+        const txt = await res.text();
+        lines.push('③ 连接云端：HTTP ' + res.status + (res.ok ? ' ✓' : ' ✗'));
+        if (!res.ok) lines.push('   返回：' + txt.slice(0, 150));
+        else lines.push('   返回：' + txt.slice(0, 80));
+    } catch (e) {
+        lines.push('③ 连接云端：失败 ✗');
+        lines.push('   原因：' + (e && e.message ? e.message : e));
+    }
+    lines.push('④ 上次错误：' + (CloudSync.lastError || '无'));
+    box.innerHTML = lines.join('<br>');
 }
 
 function lockCloudSync() {
