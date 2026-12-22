@@ -1734,6 +1734,11 @@ function openCloudSyncModal() {
                     <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="manualPull()">从云端拉取最新数据</button>
                     <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="runCloudDiagnosis()">🔍 连接诊断（如同步失败请点这里）</button>
                     <div id="diagResult" style="display:none;margin-top:10px;padding:12px;background:var(--secondary);border-radius:8px;font-size:11px;line-height:1.7;word-break:break-all"></div>
+                    <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+                        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">服务地址（如连不上，可粘贴 Supabase 项目主页复制的正确网址）</div>
+                        <input type="text" id="cloudUrlInput" value="${CloudSync.URL}" placeholder="https://xxxx.supabase.co" style="width:100%;font-size:12px">
+                        <button class="btn btn-secondary" style="width:100%;margin-top:6px" onclick="saveCloudUrl()">保存地址并重新连接</button>
+                    </div>
                     <button class="btn btn-secondary" style="width:100%;margin-top:8px" onclick="lockCloudSync()">锁定（本机退出解锁）</button>
                 ` : `
                     <div class="form-group">
@@ -1744,6 +1749,11 @@ function openCloudSyncModal() {
                         <input type="checkbox" id="cloudRemember" checked style="width:auto"> 记住本机密码（添加到主屏后免重复输入）
                     </label>
                     <button class="btn btn-primary" style="width:100%;margin-top:4px" onclick="unlockCloudSync()">${hasLocalHash ? '解锁并同步' : '启用云同步'}</button>
+                    <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+                        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">服务地址（如连不上，粘贴 Supabase 项目主页复制的网址）</div>
+                        <input type="text" id="cloudUrlInput" value="${CloudSync.URL}" placeholder="https://xxxx.supabase.co" style="width:100%;font-size:12px">
+                        <button class="btn btn-secondary" style="width:100%;margin-top:6px" onclick="saveCloudUrlOnly()">保存地址</button>
+                    </div>
                     <p style="font-size:12px;color:var(--text-muted);margin-top:12px;line-height:1.6">
                         提示：密码经过加密保护你的数据，务必牢记。遗失将无法读取云端数据，可在"数据备份与恢复"中用本地备份补救。
                     </p>
@@ -1822,6 +1832,42 @@ async function runCloudDiagnosis() {
     box.innerHTML = lines.join('<br>');
 }
 
+// 仅保存服务地址（未解锁时用）
+function saveCloudUrlOnly() {
+    const input = document.getElementById('cloudUrlInput');
+    let url = input ? input.value.trim() : '';
+    if (!url) { showToast('请输入服务地址'); return; }
+    url = url.replace(/\/+$/, '');
+    if (!/^https:\/\/.+\.supabase\.co$/i.test(url)) {
+        showToast('地址格式应为 https://xxxx.supabase.co');
+        return;
+    }
+    localStorage.setItem('jinli_cloudUrl', url);
+    CloudSync.URL = url;
+    CloudSync.lastError = '';
+    showToast('地址已保存，请再输入密码解锁');
+}
+
+// 保存用户手动填写的服务地址并重新连接
+async function saveCloudUrl() {
+    const input = document.getElementById('cloudUrlInput');
+    let url = input ? input.value.trim() : '';
+    if (!url) { showToast('请输入服务地址'); return; }
+    url = url.replace(/\/+$/, '');
+    if (!/^https:\/\/.+\.supabase\.co$/i.test(url)) {
+        showToast('地址格式应为 https://xxxx.supabase.co');
+        return;
+    }
+    localStorage.setItem('jinli_cloudUrl', url);
+    CloudSync.URL = url;
+    CloudSync.lastError = '';
+    showToast('地址已保存，正在连接…');
+    const changed = await CloudSync.startSync();
+    closeModal('cloudSyncModal');
+    if (changed && typeof renderPage === 'function') renderPage(currentPage);
+    setTimeout(() => showToast(CloudSync.lastError ? '仍连不上，请检查地址' : '连接成功，已同步'), 500);
+}
+
 function lockCloudSync() {
     sessionStorage.removeItem('jinli_cloudPass');
     // 同时清除"记住本机"密码，下次需重新输入
@@ -1843,6 +1889,11 @@ async function manualPull() {
 
 // 启动时自动解锁：若本机曾设置密码，尝试从会话恢复；否则等待用户手动解锁
 function initCloudSync() {
+    // 允许用户手动设置正确的服务地址（保存在本地，优先于内置默认）
+    const customUrl = localStorage.getItem('jinli_cloudUrl');
+    if (customUrl && customUrl.startsWith('https://')) {
+        CloudSync.URL = customUrl.replace(/\/$/, '');
+    }
     if (!CloudSync.URL || CloudSync.URL.indexOf('__SUPABASE') === 0) {
         CloudSync.updateBadge('未配置');
         return;
