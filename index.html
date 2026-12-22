@@ -1582,11 +1582,13 @@ const CloudSync = {
     setMeta(m) { localStorage.setItem(this.META_KEY, JSON.stringify(m)); },
 
     headers() {
-        return {
-            'apikey': this.KEY,
-            'Authorization': 'Bearer ' + this.KEY,
-            'Content-Type': 'application/json'
-        };
+        // 新版 sb_publishable_ key 只能放 apikey 头；放 Authorization:Bearer 会被当 JWT 解析而拒绝
+        const h = { 'apikey': this.KEY };
+        // 仅当使用旧版 eyJ 开头的 JWT key 时才需要 Authorization 头
+        if (this.KEY && this.KEY.indexOf('eyJ') === 0) {
+            h['Authorization'] = 'Bearer ' + this.KEY;
+        }
+        return h;
     },
 
     // —— 拉取云端记录 ——
