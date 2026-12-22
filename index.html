@@ -3643,6 +3643,8 @@ function renderDataAnalysis(container) {
 
             <div id="rangeSummaryWrap"></div>
 
+            <div id="platformSummaryWrap"></div>
+
             <div class="card" style="margin-bottom:20px">
                 <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h3>营收明细</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="cat-manage-btn" onclick="window.openCategoryManager('analysis')"><i class="fas fa-tags"></i> 管理分类</button><button class="btn btn-sm btn-primary" onclick="window.openAnalysisAddModal()"><i class="fas fa-plus"></i> 添加</button></div></div>
                 <div class="card-body">
@@ -3653,6 +3655,14 @@ function renderDataAnalysis(container) {
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'year')">本年</button>
                         <button class="tab-btn" onclick="switchAnalysisTab(this, 'custom')">自定义</button>
                     </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;background:var(--bg-light);border-radius:10px">
+                        <label for="analysisPlatformFilter" style="font-size:13px;color:var(--text-secondary);white-space:nowrap"><i class="fas fa-filter"></i> 来源平台</label>
+                        <select id="analysisPlatformFilter" onchange="window.switchAnalysisPlatform(this.value)" style="flex:1;min-width:140px;max-width:260px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--bg-white);color:var(--text-primary)">
+                            <option value="all">全部平台</option>
+                            ${collectPlatforms().map(p => `<option value="${p}" ${p === (window._analysisPlatform || 'all') ? 'selected' : ''}>${p}</option>`).join('')}
+                        </select>
+                        <span id="analysisPlatformHint" style="font-size:12px;color:var(--text-light)"></span>
+                    </div>
                     <div id="customDateRange" style="display:none;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:12px;background:var(--bg-light);border-radius:10px">
                         <label style="font-size:13px;color:var(--text-secondary)">开始日期</label>
                         <input type="date" id="analysisStartDate" onchange="window._customStart=this.value" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
@@ -3662,7 +3672,7 @@ function renderDataAnalysis(container) {
                         <button class="btn btn-sm btn-primary" style="margin-left:auto" onclick="window.exportAnalysisCSV()"><i class="fas fa-download"></i> 导出报表</button>
                     </div>
                     <div id="analysisTable">
-                        ${renderAnalysisTable(filterAppsByType(appointments, window._analysisTab || 'all'))}
+                        ${renderAnalysisTable(getFilteredAnalysisApps())}
                     </div>
                 </div>
             </div>
@@ -3702,11 +3712,14 @@ function renderDataAnalysis(container) {
                     if (eInput) eInput.value = window._customEnd || '';
                 }
             }
-            document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, prevTab));
+            document.getElementById('analysisTable').innerHTML = renderAnalysisTable(getFilteredAnalysisApps());
         }
     }
-    // 渲染当前范围的汇总统计
+    // 渲染当前范围的汇总统计 + 平台分类汇总
     renderRangeSummary();
+    renderPlatformSummary();
+    const platHint = document.getElementById('analysisPlatformHint');
+    if (platHint) platHint.textContent = (window._analysisPlatform || 'all') === 'all' ? '' : `已筛选：${window._analysisPlatform}`;
 }
 
 // 渲染当前 tab 对应时间范围的汇总统计卡片
@@ -3729,16 +3742,18 @@ function renderRangeSummary() {
     if (!wrap) return;
     const type = window._analysisTab || 'all';
     const appointments = Store.get('appointments', []);
-    const apps = filterAppsByType(appointments, type);
+    const apps = getFilteredAnalysisApps();
+    const plat = window._analysisPlatform || 'all';
     const s = computeRangeSummary(apps);
     const exRev = excludedRevenue(apps);
     const exNote = exRev > 0 ? `<div class="stat-sub">已剔除${REV_EXCLUDED_PROJECTS.join('/')} ${exRev} 元</div>` : '';
+    const platSuffix = plat !== 'all' ? ` · ${plat}` : '';
     const titleMap = {
-        all: `全部汇总（共 ${appointments.length} 条）`,
-        today: '今日汇总',
-        month: `本月汇总（${getMonthStr()}）`,
-        year: `本年汇总（${getYearStr()}）`,
-        custom: window._customStart && window._customEnd ? `自定义汇总（${window._customStart} 至 ${window._customEnd}）` : '自定义汇总'
+        all: `全部汇总（共 ${appointments.length} 条）${platSuffix}`,
+        today: `今日汇总${platSuffix}`,
+        month: `本月汇总（${getMonthStr()}）${platSuffix}`,
+        year: `本年汇总（${getYearStr()}）${platSuffix}`,
+        custom: window._customStart && window._customEnd ? `自定义汇总（${window._customStart} 至 ${window._customEnd}）${platSuffix}` : `自定义汇总${platSuffix}`
     };
     wrap.innerHTML = `
         <div class="card" style="margin-bottom:20px">
@@ -3754,6 +3769,75 @@ function renderRangeSummary() {
             </div>
         </div>`;
 }
+
+// ==================== 平台分类汇总（按来源平台分组，遵循营收口径） ====================
+function renderPlatformSummary() {
+    const wrap = document.getElementById('platformSummaryWrap');
+    if (!wrap) return;
+    const type = window._analysisTab || 'all';
+    let apps = filterAppsByType(Store.get('appointments', []), type);
+    const groups = computePlatformSummary(apps);
+    const totalRevenue = groups.reduce((s, g) => s + g.revenue, 0);
+    const totalCount = groups.reduce((s, g) => s + g.count, 0);
+    const totalExcluded = groups.reduce((s, g) => s + g.excluded, 0);
+    const activePlat = window._analysisPlatform || 'all';
+
+    let body;
+    if (groups.length === 0) {
+        body = '<tr><td colspan="6" style="text-align:center;color:var(--text-light)">当前时间范围暂无数据</td></tr>';
+    } else {
+        body = groups.map(g => {
+            const pct = totalRevenue > 0 ? Math.round((g.revenue / totalRevenue) * 100) : 0;
+            const isActive = activePlat === g.platform;
+            const rowStyle = isActive ? 'background:var(--primary-bg);font-weight:600' : '';
+            const filterIcon = isActive ? ' <i class="fas fa-check" style="color:var(--primary)"></i>' : '';
+            return `<tr style="cursor:pointer;${rowStyle}" onclick="window.switchAnalysisPlatform('${g.platform.replace(/'/g, "\\'")}')" title="点击只看 ${g.platform} 的明细">
+                <td>${g.platform}${filterIcon}</td>
+                <td>${g.count}</td>
+                <td>${g.done}</td>
+                <td>¥${g.revenue}</td>
+                <td>${pct}%</td>
+                <td>${g.excluded > 0 ? `<span style="color:var(--text-light);font-size:12px">剔除 ¥${g.excluded}</span>` : '-'}</td>
+            </tr>`;
+        }).join('');
+    }
+    const filterNote = activePlat !== 'all'
+        ? `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">当前明细表仅显示 <b>${activePlat}</b>，点下方平台行的「全部平台」可取消筛选。</div>` : '';
+
+    wrap.innerHTML = `
+        <div class="card" style="margin-bottom:20px">
+            <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <h3>平台分类汇总</h3>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-sm btn-secondary" onclick="window.exportPlatformSummaryCSV()"><i class="fas fa-download"></i> 导出汇总</button>
+                    ${activePlat !== 'all' ? `<button class="btn btn-sm btn-secondary" onclick="window.switchAnalysisPlatform('all')"><i class="fas fa-list"></i> 查看全部平台</button>` : ''}
+                </div>
+            </div>
+            <div class="card-body">
+                ${filterNote}
+                <div class="table-wrapper"><table class="data-table" style="min-width:560px">
+                    <thead><tr><th>来源平台</th><th>订单数</th><th>已完成</th><th>营收</th><th>营收占比</th><th>扣卡剔除</th></tr></thead>
+                    <tbody>
+                        ${body}
+                        ${groups.length > 0 ? `<tr style="font-weight:700;border-top:2px solid var(--border)"><td>合计</td><td>${totalCount}</td><td>${groups.reduce((s,g)=>s+g.done,0)}</td><td>¥${totalRevenue}</td><td>100%</td><td>${totalExcluded > 0 ? `剔除 ¥${totalExcluded}` : '-'}</td></tr>` : ''}
+                    </tbody>
+                </table></div>
+                <p style="font-size:11px;color:var(--text-light);margin-top:8px"><i class="fas fa-info-circle"></i> 点任意平台行可筛选只看该平台的营收明细；营收按已完成订单统计，已剔除${REV_EXCLUDED_PROJECTS.join('/')}金额。（与上方时间筛选联动）</p>
+            </div>
+        </div>`;
+}
+
+// 切换平台筛选：更新下拉、明细表、两个汇总卡片
+window.switchAnalysisPlatform = function(platform) {
+    window._analysisPlatform = platform || 'all';
+    const sel = document.getElementById('analysisPlatformFilter');
+    if (sel) sel.value = window._analysisPlatform;
+    const hint = document.getElementById('analysisPlatformHint');
+    if (hint) hint.textContent = window._analysisPlatform === 'all' ? '' : `已筛选：${window._analysisPlatform}`;
+    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(getFilteredAnalysisApps());
+    renderRangeSummary();
+    renderPlatformSummary();
+};
 
 function renderAnalysisTable(apps) {
     if (apps.length === 0) return '<div class="empty-state"><p>暂无数据</p></div>';
@@ -3787,6 +3871,37 @@ function filterAppsByType(appointments, type) {
     return [];
 }
 
+// 当前时间范围 + 平台筛选后的订单（供明细表/汇总/导出统一使用）
+function getFilteredAnalysisApps() {
+    const appointments = Store.get('appointments', []);
+    const type = window._analysisTab || 'all';
+    let apps = filterAppsByType(appointments, type);
+    const plat = window._analysisPlatform || 'all';
+    if (plat !== 'all') apps = apps.filter(a => (a.platform || '未分类') === plat);
+    return apps;
+}
+
+// 汇总所有出现过的来源平台（内置 + 自定义 + 历史数据中实际使用的值）
+function collectPlatforms() {
+    const set = new Set(catAllValues('platform'));
+    Store.get('appointments', []).forEach(a => { if (a.platform) set.add(a.platform); });
+    return Array.from(set);
+}
+
+// 按来源平台分组汇总（遵循营收口径：营收只计"计入营收的已完成订单"，扣卡单列剔除项）
+function computePlatformSummary(apps) {
+    const groups = {};
+    apps.forEach(a => {
+        const p = a.platform || '未分类';
+        if (!groups[p]) groups[p] = { platform: p, count: 0, done: 0, revenue: 0, excluded: 0 };
+        groups[p].count++;
+        if (a.status === 'done') groups[p].done++;
+        if (isPaidDone(a)) groups[p].revenue += (Number(a.amount) || 0);
+        if (a.status === 'done' && isExcludedProject(a.project)) groups[p].excluded += (Number(a.amount) || 0);
+    });
+    return Object.values(groups).sort((x, y) => y.revenue - x.revenue || y.count - x.count);
+}
+
 window.switchAnalysisTab = function(btn, type) {
     document.querySelectorAll('.tab-group .tab-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
@@ -3799,9 +3914,9 @@ window.switchAnalysisTab = function(btn, type) {
         if (sInput && !sInput.value) { sInput.value = getMonthStr() + '-01'; window._customStart = sInput.value; }
         if (eInput && !eInput.value) { eInput.value = getTodayStr(); window._customEnd = eInput.value; }
     }
-    const appointments = Store.get('appointments', []);
-    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, type));
+    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(getFilteredAnalysisApps());
     renderRangeSummary();
+    renderPlatformSummary();
 };
 
 window.applyCustomRange = function() {
@@ -3811,9 +3926,9 @@ window.applyCustomRange = function() {
     if (sInput.value > eInput.value) { showToast('开始日期不能晚于结束日期'); return; }
     window._customStart = sInput.value;
     window._customEnd = eInput.value;
-    const appointments = Store.get('appointments', []);
-    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(filterAppsByType(appointments, 'custom'));
+    document.getElementById('analysisTable').innerHTML = renderAnalysisTable(getFilteredAnalysisApps());
     renderRangeSummary();
+    renderPlatformSummary();
 };
 
 window.toggleAnalysisStatus = function(id) {
@@ -4050,23 +4165,39 @@ window.exportCSV = function(filename, headers, rows) {
 };
 
 window.exportAnalysisCSV = function() {
-    const appointments = Store.get('appointments', []);
     const type = window._analysisTab || 'all';
-    const apps = filterAppsByType(appointments, type);
+    const plat = window._analysisPlatform || 'all';
+    const apps = getFilteredAnalysisApps();
     if (apps.length === 0) { showToast('当前没有可导出的数据'); return; }
     const revenue = paidRevenue(apps);
     const exRev = excludedRevenue(apps);
     const footer = exRev > 0 ? ['', '', '', '', '', '剔除' + REV_EXCLUDED_PROJECTS.join('/'), exRev, ''] : null;
     const labelMap = { all: '全部', today: '今日', month: '本月', year: '本年', custom: '自定义' };
-    window.exportCSV(`营收明细_${labelMap[type] || type}_${getTodayStr()}.csv`,
+    const platTag = plat !== 'all' ? '_' + plat : '';
+    window.exportCSV(`营收明细_${labelMap[type] || type}${platTag}_${getTodayStr()}.csv`,
         ['日期', '时间', '顾客', '项目', '人员', '平台', '金额', '状态'],
         [...apps.map(a => [a.date, a.time, a.name, a.project, a.staff || '-', a.platform, a.amount, catStatusText(a.status)]),
          ['', '', '', '', '', '总营收', revenue, ''],
          ...(footer ? [footer] : [])]);
 };
 
+// 导出平台分类汇总表
+window.exportPlatformSummaryCSV = function() {
+    const type = window._analysisTab || 'all';
+    const apps = filterAppsByType(Store.get('appointments', []), type);
+    const groups = computePlatformSummary(apps);
+    if (groups.length === 0) { showToast('当前没有可导出的数据'); return; }
+    const totalRevenue = groups.reduce((s, g) => s + g.revenue, 0);
+    const labelMap = { all: '全部', today: '今日', month: '本月', year: '本年', custom: '自定义' };
+    window.exportCSV(`平台分类汇总_${labelMap[type] || type}_${getTodayStr()}.csv`,
+        ['来源平台', '订单数', '已完成', '营收', '营收占比', '扣卡剔除'],
+        [...groups.map(g => [g.platform, g.count, g.done, g.revenue, totalRevenue > 0 ? Math.round(g.revenue / totalRevenue * 100) + '%' : '0%', g.excluded > 0 ? g.excluded : '']),
+         ['合计', groups.reduce((s,g)=>s+g.count,0), groups.reduce((s,g)=>s+g.done,0), totalRevenue, '100%', groups.reduce((s,g)=>s+g.excluded,0)]]);
+};
+
 // ==================== 员工业绩提成 ====================
 window._analysisTab = 'all'; // 数据分析默认查看"全部"，避免历史数据被"今日"筛选隐藏
+window._analysisPlatform = 'all'; // 营收明细平台筛选：'all' 或具体平台名
 window._perfTab = 'all';     // 员工业绩默认查看"全部"，打开即可见全部历史数据
 window._perfCustomStart = '';
 window._perfCustomEnd = '';
